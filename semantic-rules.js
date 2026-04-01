@@ -82,7 +82,18 @@ const SEMANTIC_CONFIG = {
     "destinationdata"
   ],
   endpointFileExtensions: [".go", ".php", ".aspx", ".ashx", ".jsp", ".do", ".action", ".cgi"],
-  opaquePayloadMinLength: 24
+  opaquePayloadMinLength: 24,
+  commercialProviderHosts: {
+    branch: ["app.link", "bnc.lt"],
+    firebase: ["page.link"],
+    appsflyer: ["onelink.me", "app.appsflyer.com"],
+    adjust: ["adj.st", "app.adjust.com", "go.link"],
+    kochava: ["smart.link", "lnk.to", "kochava.com"]
+  },
+  storeHosts: {
+    appStore: ["apps.apple.com", "itunes.apple.com"],
+    playStore: ["play.google.com"]
+  }
 };
 
 let cachedLocalRuleState = {
@@ -94,6 +105,19 @@ function evaluateUrlSemantics(urlString, details, options = {}) {
   const context = buildSemanticContext(urlString, details);
   const signals = [];
   const artifacts = [];
+
+  if (context.commercialProviderName) {
+    signals.push("Commercial deep-link provider");
+    artifacts.push(`Commercial provider host: ${context.commercialProviderLabel}`);
+  }
+
+  if (context.storeDestinationType === "app-store-target") {
+    signals.push("App Store destination");
+    artifacts.push(`Store destination: ${details.host || "App Store"}`);
+  } else if (context.storeDestinationType === "play-store-target") {
+    signals.push("Play Store destination");
+    artifacts.push(`Store destination: ${details.host || "Play Store"}`);
+  }
 
   const appRouteScore =
     (context.hasAppLikeHostLabel ? 2 : 0) +
@@ -218,6 +242,16 @@ function buildSemanticContext(_urlString, details) {
       length: param.value.length
     }));
 
+  const commercialProviderName = detectCommercialProvider(host);
+  const storeDestinationType = classifyStoreDestination(details);
+  const commercialProviderLabels = {
+    branch: "Branch",
+    firebase: "Firebase Dynamic Links",
+    appsflyer: "AppsFlyer OneLink",
+    adjust: "Adjust",
+    kochava: "Kochava"
+  };
+
   return {
     urlString: _urlString,
     details,
@@ -229,12 +263,52 @@ function buildSemanticContext(_urlString, details) {
     trackingHintKeys,
     nestedDestinationParams,
     opaquePayloadParams,
+    commercialProviderName,
+    commercialProviderLabel: commercialProviderName
+      ? `${commercialProviderLabels[commercialProviderName]} (${details.host || host})`
+      : "",
+    storeDestinationType,
     looksLikeLandingDocument:
       lastSegment === "index.html" || lastSegment.endsWith(".html") || lastSegment.endsWith(".htm"),
     looksLikeEndpointFile: SEMANTIC_CONFIG.endpointFileExtensions.some((extension) =>
       lastSegment.endsWith(extension)
     )
   };
+}
+
+function detectCommercialProvider(host) {
+  const normalizedHost = String(host || "").toLowerCase();
+
+  for (const [provider, hostPatterns] of Object.entries(SEMANTIC_CONFIG.commercialProviderHosts)) {
+    if (hostPatterns.some((pattern) => normalizedHost === pattern || normalizedHost.endsWith(`.${pattern}`))) {
+      return provider;
+    }
+  }
+
+  return "";
+}
+
+function classifyStoreDestination(details) {
+  const host = String(details.host || "").toLowerCase();
+  const path = String(details.pathname || "").toLowerCase();
+
+  if (
+    SEMANTIC_CONFIG.storeHosts.appStore.some(
+      (pattern) => host === pattern || host.endsWith(`.${pattern}`)
+    )
+  ) {
+    return "app-store-target";
+  }
+
+  if (
+    SEMANTIC_CONFIG.storeHosts.playStore.some(
+      (pattern) => (host === pattern || host.endsWith(`.${pattern}`)) && path.startsWith("/store/apps")
+    )
+  ) {
+    return "play-store-target";
+  }
+
+  return "";
 }
 
 function matchesAnyToken(candidateTokens, ruleTokens) {

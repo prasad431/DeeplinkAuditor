@@ -635,6 +635,77 @@ test("hybrid traces prefer the last browser-observed document over a stale brows
   );
 });
 
+test("traceUrl classifies store destinations as first-class outcomes", async () => {
+  await withMockFetch(
+    {
+      "https://links.example.com/install": async () => ({
+        status: 302,
+        headers: {
+          location: "https://play.google.com/store/apps/details?id=com.example.app"
+        }
+      }),
+      "https://play.google.com/store/apps/details?id=com.example.app": async () => ({
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8"
+        },
+        body: "<html><body>Play Store listing</body></html>"
+      })
+    },
+    async () => {
+      const trace = await traceUrl("https://links.example.com/install", {
+        deviceProfile: "android",
+        traceMode: "fetch"
+      });
+
+      assert.equal(trace.finalHop.url, "https://play.google.com/store/apps/details?id=com.example.app");
+      assert.equal(trace.finalHop.type, "play-store-target");
+      assert.equal(trace.userOutcome, "The user was likely sent to the app store instead of landing in the app itself.");
+      assert.equal(trace.verdict.label, "Store destination detected");
+    }
+  );
+});
+
+test("traceUrl follows 307 and 308 redirects as hop-producing endpoints", async () => {
+  await withMockFetch(
+    {
+      "https://links.example.com/temp": async () => ({
+        status: 307,
+        headers: {
+          location: "https://links.example.com/permanent?from=307"
+        }
+      }),
+      "https://links.example.com/permanent?from=307": async () => ({
+        status: 308,
+        headers: {
+          location: "https://app.example.com/final?source=308"
+        }
+      }),
+      "https://app.example.com/final?source=308": async () => ({
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8"
+        },
+        body: "<html><body>Final destination</body></html>"
+      })
+    },
+    async () => {
+      const trace = await traceUrl("https://links.example.com/temp", {
+        deviceProfile: "ios",
+        traceMode: "fetch"
+      });
+
+      assert.equal(trace.finalHop.url, "https://app.example.com/final?source=308");
+      assert.ok(trace.events.some((event) => event.statusCode === 307));
+      assert.ok(trace.events.some((event) => event.statusCode === 308));
+      assert.equal(
+        trace.events.filter((event) => event.mechanism === "HTTP Redirect").length,
+        2
+      );
+    }
+  );
+});
+
 test("semantic rules detect nested destination parameters and opaque wrapped payloads generically", async () => {
   const nestedDestination = evaluateUrlSemantics(
     "https://router.example.com/open?next=mybank%3A%2F%2Faccount%2Fsummary&ref=campaign",
@@ -673,6 +744,77 @@ test("semantic rules detect nested destination parameters and opaque wrapped pay
 
   assert.ok(opaquePayload.signals.includes("Wrapped or opaque destination payload"));
   assert.ok(opaquePayload.signals.includes("Campaign or tracking parameters"));
+});
+
+test("semantic rules detect commercial deep-link providers and store destinations", async () => {
+  const provider = evaluateUrlSemantics(
+    "https://brand.onelink.me/AbCd/install?pid=email&c=spring",
+    {
+      scheme: "https",
+      host: "brand.onelink.me",
+      origin: "https://brand.onelink.me",
+      pathname: "/AbCd/install",
+      search: "?pid=email&c=spring",
+      hash: "",
+      queryParams: [
+        { key: "pid", value: "email" },
+        { key: "c", value: "spring" }
+      ]
+    }
+  );
+
+  assert.ok(provider.signals.includes("Commercial deep-link provider"));
+  assert.ok(provider.artifacts.some((artifact) => artifact.includes("AppsFlyer OneLink")));
+
+  const firebaseProvider = evaluateUrlSemantics(
+    "https://banking.page.link/open?link=https%3A%2F%2Fexample.com%2Flaunch",
+    {
+      scheme: "https",
+      host: "banking.page.link",
+      origin: "https://banking.page.link",
+      pathname: "/open",
+      search: "?link=https%3A%2F%2Fexample.com%2Flaunch",
+      hash: "",
+      queryParams: [{ key: "link", value: "https%3A%2F%2Fexample.com%2Flaunch" }]
+    }
+  );
+
+  assert.ok(firebaseProvider.signals.includes("Commercial deep-link provider"));
+  assert.ok(firebaseProvider.artifacts.some((artifact) => artifact.includes("Firebase Dynamic Links")));
+
+  const adjustProvider = evaluateUrlSemantics(
+    "https://app.adjust.com/abc123?campaign=spring&deep_link=myapp%3A%2F%2Fopen",
+    {
+      scheme: "https",
+      host: "app.adjust.com",
+      origin: "https://app.adjust.com",
+      pathname: "/abc123",
+      search: "?campaign=spring&deep_link=myapp%3A%2F%2Fopen",
+      hash: "",
+      queryParams: [
+        { key: "campaign", value: "spring" },
+        { key: "deep_link", value: "myapp%3A%2F%2Fopen" }
+      ]
+    }
+  );
+
+  assert.ok(adjustProvider.signals.includes("Commercial deep-link provider"));
+  assert.ok(adjustProvider.artifacts.some((artifact) => artifact.includes("Adjust")));
+
+  const store = evaluateUrlSemantics(
+    "https://apps.apple.com/us/app/example-app/id123456789",
+    {
+      scheme: "https",
+      host: "apps.apple.com",
+      origin: "https://apps.apple.com",
+      pathname: "/us/app/example-app/id123456789",
+      search: "",
+      hash: "",
+      queryParams: []
+    }
+  );
+
+  assert.ok(store.signals.includes("App Store destination"));
 });
 
 test("semantic rules accept caller-provided custom rules for new redirect conventions", async () => {

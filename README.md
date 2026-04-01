@@ -1,49 +1,60 @@
 # Deep Link Auditor
 
-This project now includes a real tracing backend plus a single-page UI.
+Deep Link Auditor is a local tracing workbench for mobile deep links, click-tracking URLs, redirect bridges, app-launch landing pages, and browser continuation after `200` or `201` responses.
 
-## What it does
+It combines:
 
-- Fetches real `http` and `https` URLs from a local Node backend
-- Records each server-side hop by handling redirects manually
-- Inspects HTML responses for `meta refresh`, static JavaScript navigation, app schemes, and intent fallbacks
-- In `Hybrid` mode, launches a local browser observer to catch post-load navigation after a `200` or `201` document response
-- Captures request headers, response headers, query parameters, cookies, and response payload previews
-- Uses generic deep-link pattern heuristics and browser-observed continuation instead of relying on vendor-specific URL logic
-- Keeps those heuristics in a dedicated rules module so future navigation styles can be extended without rewriting the tracer
-- Supports optional custom rules in `semantic-rules.local.json` for redirect conventions that are unique to your environment
-- Stores recent trace runs locally and feeds them back into the UI automatically
-- Supports both `Simple` and `Technical` views in one page
+- a fetch-based tracer for server-side redirects and static page clues
+- an optional browser observer for post-load navigation and client-side cookie activity
+- a single-page UI for both beginner and technical audiences
+- export support for HTML, PDF, Document, PNG Flow, and JPEG Flow
 
-## Run it
+## What this project is for
 
-1. Start the local server:
+Use this project when you need to answer questions like:
+
+- Where did this deep link actually go?
+- Did the journey stop at the first `200 OK`, or did the browser keep moving?
+- Which endpoint really triggered the next redirect?
+- Which query parameters, headers, and cookie changes were involved?
+- Did the page attempt an app handoff, store handoff, or browser fallback?
+
+## Core capabilities
+
+- Manual redirect tracing for `301`, `302`, `303`, `307`, and `308`
+- Static inspection of HTML for `meta refresh`, JavaScript navigation, app targets, and intent fallbacks
+- Optional browser-observed continuation after successful document loads
+- Generic semantic rules for deep-link style URLs, redirect bridges, and wrapped destinations
+- Local trace storage in `data/traces.json`
+- Focused exports plus full technical appendix exports
+
+## Quick start
+
+1. Install a modern Node.js runtime with built-in `fetch`.
+2. Optional but recommended for Hybrid mode: install `puppeteer`.
+3. Start the local server:
 
 ```bash
-node server.js
+npm start
 ```
 
-2. Open [http://127.0.0.1:3000](http://127.0.0.1:3000)
+4. Open [http://127.0.0.1:3000](http://127.0.0.1:3000)
+5. Paste one starting URL per line.
+6. Choose a device profile and trace engine.
+7. Run the trace and inspect the results.
 
-3. Paste one URL per line, choose a device profile, pick a trace engine, and run a live trace.
+For deterministic local validation, open:
 
-Each line is treated as a separate input URL. The backend discovers the redirect chain and any
-client-side navigation clues on its own. `Hybrid` mode is recommended because it combines the
-HTTP tracer with a real browser observer for post-load navigation.
+- [http://127.0.0.1:3000/fixtures](http://127.0.0.1:3000/fixtures)
 
-## Custom conventions
+## Documentation
 
-If your organization has proprietary redirect or navigation patterns, copy
-`semantic-rules.local.example.json` to `semantic-rules.local.json` and add match rules there.
-The tracer loads that file automatically, so you can teach it new conventions without changing the
-tracer code.
-
-## API
-
-- `GET /api/health`
-- `GET /api/traces`
-- `POST /api/trace` with `{ "urls": ["https://example.com"], "deviceProfile": "ios", "traceMode": "hybrid" }`
-- `DELETE /api/traces`
+- [Setup guide](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/SETUP.md)
+- [Usage guide](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/USAGE.md)
+- [Validation guide](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/VALIDATION.md)
+- [Architecture and technologies](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/ARCHITECTURE.md)
+- [API reference](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/API.md)
+- [Examples and demos](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/EXAMPLES.md)
 
 ## Validation
 
@@ -54,7 +65,11 @@ npm test
 
 ## Important limitation
 
-This backend now traces network hops and can also watch a local browser continue navigating after
-the first successful document response. That is much stronger than status-code-only tracing, but it
-still cannot prove that a native mobile app truly opened on a real device. For confirmed on-device
-handoff success, you would still need mobile instrumentation or a browser/device automation layer.
+This project can prove:
+
+- what the HTTP layer returned
+- what the browser loaded
+- what the browser attempted after load
+- what cookie and query changes were observed
+
+It cannot prove that a native app truly opened on a physical device. App handoff is reported as an observed attempt unless you add real device instrumentation outside this project.

@@ -335,8 +335,8 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
         finalHop = {
           url: resolvedLocation,
           statusCode,
-          type: "app-target",
-          host: "native app",
+          type: classifyObservedDestinationType(resolvedLocation, statusCode, ""),
+          host: safeUrlHost(resolvedLocation),
           details: describeUrl(resolvedLocation)
         };
         break;
@@ -346,8 +346,8 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
         finalHop = {
           url: resolvedLocation,
           statusCode,
-          type: "app-target",
-          host: "native app",
+          type: classifyObservedDestinationType(resolvedLocation, statusCode, ""),
+          host: safeUrlHost(resolvedLocation),
           details: describeUrl(resolvedLocation)
         };
         break;
@@ -477,8 +477,8 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
         finalHop = {
           url: followUpTarget,
           statusCode,
-          type: "app-target",
-          host: "native app",
+          type: classifyObservedDestinationType(followUpTarget, statusCode, ""),
+          host: safeUrlHost(followUpTarget),
           details: describeUrl(followUpTarget)
         };
         break;
@@ -491,7 +491,7 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
     finalHop = {
       url: currentUrl,
       statusCode,
-      type: Number(statusCode) >= 400 ? "error-page" : "final-web",
+      type: classifyObservedDestinationType(currentUrl, statusCode, ""),
       host: safeUrlHost(currentUrl),
       details: describeUrl(currentUrl)
     };
@@ -536,6 +536,7 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
     redirectCount,
     handoffCount,
     finalIsApp,
+    finalIsStore: finalHop.type === "app-store-target" || finalHop.type === "play-store-target",
     finalIsWeb,
     detectedSignals
   });
@@ -1087,7 +1088,7 @@ function extractAppLinkTargets(html, baseUrl) {
   let match = metaPattern.exec(html);
   while (match) {
     const resolved = resolveTargetUrl(baseUrl, stripWrappingQuotes(match[1].trim()));
-    if (resolved && hasNonHttpScheme(resolved)) {
+    if (resolved && (hasNonHttpScheme(resolved) || isStoreTarget(resolved))) {
       targets.add(resolved);
     }
     match = metaPattern.exec(html);
@@ -1098,7 +1099,7 @@ function extractAppLinkTargets(html, baseUrl) {
   while (match) {
     const href = stripWrappingQuotes(match[1].trim());
     const resolved = resolveTargetUrl(baseUrl, href);
-    if (resolved && hasNonHttpScheme(resolved)) {
+    if (resolved && (hasNonHttpScheme(resolved) || isStoreTarget(resolved))) {
       targets.add(resolved);
     }
     match = anchorPattern.exec(html);
@@ -1140,6 +1141,43 @@ function extractIntentFallbackUrl(intentUrl) {
   }
 }
 
+function extractUrlScheme(target) {
+  const match = String(target || "").match(/^([a-z][a-z0-9+.-]*):/i);
+  return match ? match[1].toLowerCase() : "";
+}
+
+function classifyStoreTarget(target) {
+  const scheme = extractUrlScheme(target);
+  if (scheme === "itms-apps" || scheme === "itms-services") {
+    return "app-store-target";
+  }
+  if (scheme === "market") {
+    return "play-store-target";
+  }
+
+  try {
+    const url = new URL(String(target || ""));
+    const host = url.host.toLowerCase();
+    const path = url.pathname.toLowerCase();
+
+    if (host === "apps.apple.com" || host === "itunes.apple.com") {
+      return "app-store-target";
+    }
+
+    if (host === "play.google.com" && path.startsWith("/store/apps")) {
+      return "play-store-target";
+    }
+  } catch (_error) {
+    return "";
+  }
+
+  return "";
+}
+
+function isStoreTarget(target) {
+  return Boolean(classifyStoreTarget(target));
+}
+
 function hasNonHttpScheme(target) {
   if (!target) {
     return false;
@@ -1153,6 +1191,13 @@ function hasNonHttpScheme(target) {
 }
 
 function safeUrlHost(value) {
+  const storeType = classifyStoreTarget(value);
+  if (storeType === "app-store-target") {
+    return "App Store";
+  }
+  if (storeType === "play-store-target") {
+    return "Play Store";
+  }
   try {
     return new URL(value).host;
   } catch (_error) {
@@ -1261,7 +1306,7 @@ function buildAggregateSummary(events, hostSummary, inputDetails, finalHop, cook
   };
 }
 
-function buildVerdict({ hasError, redirectCount, handoffCount, finalIsApp, finalIsWeb, detectedSignals }) {
+function buildVerdict({ hasError, redirectCount, handoffCount, finalIsApp, finalIsStore, finalIsWeb, detectedSignals }) {
   if (hasError) {
     return {
       tone: "danger",
@@ -1274,6 +1319,13 @@ function buildVerdict({ hasError, redirectCount, handoffCount, finalIsApp, final
       tone: "success",
       label: "App target detected",
       reason: "The trace reached a custom app scheme or intent-style destination."
+    };
+  }
+  if (finalIsStore) {
+    return {
+      tone: "info",
+      label: "Store destination detected",
+      reason: "The trace reached an App Store or Play Store destination."
     };
   }
   if (
@@ -1330,6 +1382,8 @@ function buildAudienceSummary({ redirectCount, handoffCount, finalHop, detectedS
 
   if (handoffCount > 0 || finalHop.type === "app-target") {
     parts.push("The journey included an app-opening clue such as a custom scheme, intent URL, or client-side handoff.");
+  } else if (finalHop.type === "app-store-target" || finalHop.type === "play-store-target") {
+    parts.push("The journey ended on a store destination rather than a normal web page.");
   } else if (finalHop.type === "final-web") {
     parts.push("The journey stayed in the browser and ended on a web page.");
   }
@@ -1397,6 +1451,9 @@ function buildUserOutcome({ finalHop, handoffCount, redirectCount, hasError }) {
   }
   if (finalHop.type === "app-target") {
     return "The user was likely handed toward the native app, although backend tracing cannot prove that the app really opened on a real device.";
+  }
+  if (finalHop.type === "app-store-target" || finalHop.type === "play-store-target") {
+    return "The user was likely sent to the app store instead of landing in the app itself.";
   }
   if (handoffCount > 0 && finalHop.type === "final-web") {
     return "The user reached a web page, but there were signs that the page also tried to launch an app or another destination.";
@@ -1515,6 +1572,9 @@ function mergeHybridTrace(fetchTrace, browserObservation, requestedMode) {
     redirectCount: combinedRedirectCount,
     handoffCount: combinedHandoffCount,
     finalIsApp: latestObservedDestination.type === "app-target",
+    finalIsStore:
+      latestObservedDestination.type === "app-store-target" ||
+      latestObservedDestination.type === "play-store-target",
     finalIsWeb: latestObservedDestination.type === "final-web",
     detectedSignals
   });
@@ -1730,9 +1790,11 @@ function buildLatestObservedDestination(finalHop, browserObservation) {
     return {
       url: browserObservation.finalUrl,
       statusCode: browserObservation.finalStatusCode || finalHop.statusCode,
-      type: isSuccessfulDocumentStatus(browserObservation.finalStatusCode)
-        ? "final-web"
-        : finalHop.type,
+      type: classifyObservedDestinationType(
+        browserObservation.finalUrl,
+        browserObservation.finalStatusCode || finalHop.statusCode,
+        finalHop.type
+      ),
       host: safeUrlHost(browserObservation.finalUrl),
       details: browserObservation.finalDetails || describeUrl(browserObservation.finalUrl)
     };
@@ -1774,6 +1836,11 @@ function resolveLatestObservedStatusCode(event, browserObservation, finalHop) {
 }
 
 function classifyObservedDestinationType(target, statusCode, fallbackType) {
+  const storeType = classifyStoreTarget(target);
+  if (storeType) {
+    return storeType;
+  }
+
   if (hasNonHttpScheme(target)) {
     return "app-target";
   }
@@ -1785,7 +1852,7 @@ function classifyObservedDestinationType(target, statusCode, fallbackType) {
     return "final-web";
   }
 
-  if (fallbackType === "app-target") {
+  if (["app-target", "app-store-target", "play-store-target"].includes(fallbackType)) {
     return "final-web";
   }
 

@@ -3,6 +3,12 @@ const http = require("node:http");
 const path = require("node:path");
 const { DEVICE_PROFILES, getTraceCapabilities, traceBatch } = require("./tracer");
 const { exportTraceResult, getExportCapabilities, normalizeExportFormat } = require("./exporter");
+const {
+  buildFixtureOrigin,
+  getFixtureManifest,
+  getFixtureResponse,
+  renderFixturePage
+} = require("./fixtures");
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -90,6 +96,16 @@ function sendBuffer(response, statusCode, payload) {
   response.end(payload.body);
 }
 
+function sendText(response, statusCode, body, contentType = "text/plain; charset=utf-8", headers = {}) {
+  const payload = typeof body === "string" ? body : String(body || "");
+  response.writeHead(statusCode, {
+    "Content-Type": contentType,
+    "Cache-Control": "no-store",
+    ...headers
+  });
+  response.end(payload);
+}
+
 async function sendStaticFile(response, filePath) {
   const absolutePath = path.join(__dirname, filePath);
   try {
@@ -143,6 +159,14 @@ async function handleApiRequest(request, response, pathname) {
   if (request.method === "GET" && pathname === "/api/traces") {
     const traces = await readStoredTraces();
     return sendJson(response, 200, { traces });
+  }
+
+  if (request.method === "GET" && pathname === "/api/fixtures") {
+    const origin = buildFixtureOrigin(request.url, `http://${request.headers.host || `${HOST}:${PORT}`}`);
+    return sendJson(response, 200, {
+      origin,
+      scenarios: getFixtureManifest(origin)
+    });
   }
 
   if (request.method === "DELETE" && pathname === "/api/traces") {
@@ -235,6 +259,32 @@ async function requestListener(request, response) {
 
   if (pathname.startsWith("/api/")) {
     return handleApiRequest(request, response, pathname);
+  }
+
+  if (request.method === "GET" && pathname === "/fixtures") {
+    const origin = buildFixtureOrigin(url.toString(), `http://${request.headers.host || `${HOST}:${PORT}`}`);
+    return sendText(response, 200, renderFixturePage(origin), "text/html; charset=utf-8");
+  }
+
+  if (request.method === "GET" && pathname.startsWith("/fixtures/")) {
+    const origin = buildFixtureOrigin(url.toString(), `http://${request.headers.host || `${HOST}:${PORT}`}`);
+    const fixtureResponse = getFixtureResponse(url, origin);
+    if (!fixtureResponse) {
+      return sendError(response, 404, "Fixture route not found.");
+    }
+    const headers = {
+      ...(fixtureResponse.headers || {})
+    };
+    if (fixtureResponse.setCookies?.length) {
+      headers["Set-Cookie"] = fixtureResponse.setCookies;
+    }
+    return sendText(
+      response,
+      fixtureResponse.statusCode || 200,
+      fixtureResponse.body || "",
+      fixtureResponse.contentType || "text/plain; charset=utf-8",
+      headers
+    );
   }
 
   if (request.method === "GET" && STATIC_FILES[pathname]) {

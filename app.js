@@ -201,7 +201,47 @@ function hasNonHttpScheme(target) {
   return scheme !== "http" && scheme !== "https";
 }
 
+function extractUrlScheme(target) {
+  const schemeMatch = String(target || "").match(/^([a-z][a-z0-9+.-]*):/i);
+  return schemeMatch ? schemeMatch[1].toLowerCase() : "";
+}
+
+function classifyStoreTarget(target) {
+  const scheme = extractUrlScheme(target);
+  if (scheme === "itms-apps" || scheme === "itms-services") {
+    return "app-store-target";
+  }
+  if (scheme === "market") {
+    return "play-store-target";
+  }
+
+  try {
+    const url = new URL(String(target || ""));
+    const host = url.host.toLowerCase();
+    const path = url.pathname.toLowerCase();
+
+    if (host === "apps.apple.com" || host === "itunes.apple.com") {
+      return "app-store-target";
+    }
+
+    if (host === "play.google.com" && path.startsWith("/store/apps")) {
+      return "play-store-target";
+    }
+  } catch (_error) {
+    return "";
+  }
+
+  return "";
+}
+
 function safeUrlHost(value) {
+  const storeType = classifyStoreTarget(value);
+  if (storeType === "app-store-target") {
+    return "App Store";
+  }
+  if (storeType === "play-store-target") {
+    return "Play Store";
+  }
   try {
     return new URL(value).host;
   } catch (_error) {
@@ -941,6 +981,11 @@ function resolveLatestObservedStatusCode(event, browserObservation, finalHop) {
 }
 
 function classifyObservedDestinationType(target, statusCode, fallbackType) {
+  const storeType = classifyStoreTarget(target);
+  if (storeType) {
+    return storeType;
+  }
+
   if (hasNonHttpScheme(target)) {
     return "app-target";
   }
@@ -949,7 +994,7 @@ function classifyObservedDestinationType(target, statusCode, fallbackType) {
     return statusCode >= 400 ? "error-page" : "final-web";
   }
 
-  if (fallbackType === "app-target") {
+  if (["app-target", "app-store-target", "play-store-target"].includes(fallbackType)) {
     return "final-web";
   }
 
