@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Deep Link Auditor</title>
+    <link rel="stylesheet" href="./styles.css?v=20260401-ui31">
+  </head>
+  <body>
+    <a class="skip-link" href="#resultsRegion">Skip to trace results</a>
+    <div class="shell">
+      <header class="app-header">
+        <div class="brand-block">
+          <div class="brand-mark">DL</div>
+          <div class="brand-copy">
+            <p class="eyebrow">Deep Link Investigation Workspace</p>
+            <h1 class="app-title">Deep Link Auditor</h1>
+            <p class="app-subtitle">
+              Investigate redirects, post-load browser continuation, and app-handoff attempts
+              without mixing sessions together.
+            </p>
+          </div>
+        </div>
+        <div class="app-toolbar">
+          <span id="backendStatus" class="badge" data-tone="warn">Checking backend...</span>
+          <button id="runTraceButtonSecondary" class="button button-secondary" type="button">
+            Run Live Trace
+          </button>
+          <button id="loadSavedTracesButton" class="button button-secondary" type="button">
+            Load Saved Traces
+          </button>
+          <button id="clearSavedTracesButton" class="button button-secondary" type="button">
+            Clear Stored Traces
+          </button>
+        </div>
+      </header>
+
+      <main class="app-layout app-layout-workbench" aria-label="Deep link tracing workspace">
+        <section class="trace-composer panel" id="controlsRegion" aria-label="Trace controls">
+          <div class="trace-composer-head">
+            <div>
+              <p class="eyebrow">Start Here</p>
+              <h2 class="viewer-title">Paste URLs and run a trace</h2>
+            </div>
+            <span class="pill">One full URL per line</span>
+          </div>
+          <p class="panel-copy">
+            This is the main action area. Paste the starting URLs you want to test, choose the
+            device context, then run a live trace. Each line becomes a separate trace session.
+          </p>
+          <div class="composer-layout">
+            <div class="composer-main">
+              <label class="field-label" for="urlInput">URLs to trace</label>
+              <textarea
+                id="urlInput"
+                class="text-area"
+                spellcheck="false"
+                aria-describedby="urlInputHelp"
+                placeholder="https://links.your-domain.com/open?target=account"
+              ></textarea>
+              <p id="urlInputHelp" class="field-help">
+                Use one full URL per line. URL shorteners, redirect URLs, campaign links, and
+                mobile deep-link entry points are all valid starting inputs.
+              </p>
+            </div>
+            <article class="composer-controls composer-panel">
+              <div class="composer-panel-head">
+                <h3 class="composer-panel-title">Trace setup</h3>
+                <span class="pill">Required</span>
+              </div>
+              <div class="stack">
+                <label class="field-label" for="deviceProfileSelect">Device profile</label>
+                <select id="deviceProfileSelect" class="text-input" aria-describedby="deviceProfileHelp">
+                  <option value="ios">iOS Safari</option>
+                  <option value="android">Android Chrome</option>
+                  <option value="desktop">Desktop Chrome</option>
+                </select>
+                <p id="deviceProfileHelp" class="field-help">
+                  Match the browser or device context to the customer journey you want to test.
+                </p>
+              </div>
+              <div class="stack">
+                <label class="field-label" for="traceModeSelect">Trace engine</label>
+                <select id="traceModeSelect" class="text-input" aria-describedby="traceModeHelp">
+                  <option value="hybrid">Hybrid (recommended)</option>
+                  <option value="fetch">Fetch only</option>
+                </select>
+                <p id="traceModeHelp" class="field-help">
+                  Use Hybrid when a page may keep navigating after a successful <code>200</code> or
+                  <code>201</code> response.
+                </p>
+              </div>
+              <div class="composer-actions">
+                <button id="runTraceButton" class="button button-primary" type="button">
+                  Run Live Trace
+                </button>
+                <p id="traceMessage" class="status-line" aria-live="polite"></p>
+              </div>
+              <div class="composer-hints">
+                <span class="pill">Step 1: Paste URLs</span>
+                <span class="pill">Step 2: Choose device and engine</span>
+                <span class="pill">Step 3: Run and review sessions below</span>
+              </div>
+            </article>
+            <article class="composer-view composer-panel">
+              <div class="composer-panel-head">
+                <h3 class="composer-panel-title">Filter and view options</h3>
+                <span class="pill">Visible from the start</span>
+              </div>
+              <div class="stack">
+                <label class="field-label" for="searchInput">Search loaded sessions</label>
+                <input
+                  id="searchInput"
+                  class="text-input"
+                  type="search"
+                  aria-describedby="searchHelp"
+                  placeholder="Search by URL, host, app, status, or notes"
+                >
+                <p id="searchHelp" class="field-help">
+                  Use search and filters after traces load. They narrow what is shown without changing stored data.
+                </p>
+              </div>
+              <div class="stack">
+                <span class="field-label">Audience view</span>
+                <div class="segmented-control" role="tablist" aria-label="Audience view">
+                  <button
+                    id="simpleModeButton"
+                    class="segment is-active"
+                    data-mode="simple"
+                    role="tab"
+                    aria-selected="true"
+                    type="button"
+                  >
+                    Simple
+                  </button>
+                  <button
+                    id="technicalModeButton"
+                    class="segment"
+                    data-mode="technical"
+                    role="tab"
+                    aria-selected="false"
+                    type="button"
+                  >
+                    Technical
+                  </button>
+                </div>
+              </div>
+              <div class="check-row">
+                <label class="check-control">
+                  <input id="showOnlyIssues" type="checkbox">
+                  <span>Show only traces with friction, redirects, or blockers</span>
+                </label>
+                <label class="check-control">
+                  <input id="showOnlyHandoffs" type="checkbox">
+                  <span>Show only traces that attempted app or store navigation</span>
+                </label>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <section class="workspace-columns">
+          <section class="session-column" aria-label="Trace summary and sessions">
+          <section class="panel viewer-overview">
+            <div class="panel-title-row">
+              <div>
+                <p class="eyebrow">Results summary</p>
+                <h2 class="viewer-title">Review results at a glance</h2>
+              </div>
+              <span class="pill">Independent trace sessions</span>
+            </div>
+            <p class="panel-copy">
+              Start with the summary cards below, then choose a trace session. The selected journey
+              opens in the detail pane with guided tabs.
+            </p>
+            <div id="metricsGrid" class="metrics-grid" aria-live="polite"></div>
+          </section>
+
+          <article class="panel panel-list">
+            <div class="panel-title-row">
+              <h2>Trace Sessions</h2>
+              <span id="traceCount" class="pill">0 loaded</span>
+            </div>
+            <div id="traceList" class="trace-list" aria-live="polite"></div>
+          </article>
+          </section>
+
+          <section class="detail-column" id="resultsRegion" tabindex="-1" aria-label="Selected trace details">
+          <section class="panel panel-details">
+            <div id="emptyState" class="empty-state">
+              <span class="pill">Journey viewer</span>
+              <h2>Run a trace, then select a session</h2>
+              <p>
+                The detail pane will show the selected session here. Start with Summary, then move
+                to Timeline, Browser behavior, or Technical evidence as needed.
+              </p>
+              <ol class="step-list empty-state-steps">
+                <li class="step-item">
+                  <span class="step-number" aria-hidden="true">1</span>
+                  <div>
+                    <strong>Paste URLs in the Trace Input panel</strong>
+                    <p class="panel-copy">Use one starting URL per line so each journey is traced separately.</p>
+                  </div>
+                </li>
+                <li class="step-item">
+                  <span class="step-number" aria-hidden="true">2</span>
+                  <div>
+                    <strong>Run the live trace</strong>
+                    <p class="panel-copy">The middle column will fill with session cards and summary metrics.</p>
+                  </div>
+                </li>
+                <li class="step-item">
+                  <span class="step-number" aria-hidden="true">3</span>
+                  <div>
+                    <strong>Select a session to open the guided results</strong>
+                    <p class="panel-copy">Use Summary first, then Timeline for hops, then Browser behavior for post-load continuation.</p>
+                  </div>
+                </li>
+              </ol>
+              <a class="helper-link" href="#urlInput">Jump to trace input</a>
+            </div>
+            <div id="detailView" class="detail-view is-hidden"></div>
+          </section>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <template id="traceCardTemplate">
+      <article class="trace-card" tabindex="0" role="button">
+        <div class="trace-card-top">
+          <span class="trace-platform"></span>
+          <span class="trace-severity"></span>
+        </div>
+        <h3 class="trace-title"></h3>
+        <div class="trace-url"></div>
+        <div class="trace-card-meta"></div>
+      </article>
+    </template>
+
+    <script src="./app.js?v=20260401-ui31"></script>
+  </body>
+</html>

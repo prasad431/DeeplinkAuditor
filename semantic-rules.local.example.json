@@ -1,0 +1,14 @@
+{
+  "rules": [
+    {
+      "id": "partner-launch-bridge",
+      "match": {
+        "hostIncludesAny": ["partner.example.com"],
+        "pathIncludesAny": ["/bridge", "/launcher"],
+        "queryKeysAny": ["payload", "target", "redirect_url"]
+      },
+      "signals": ["Custom partner launch bridge"],
+      "artifacts": ["Matched {ruleId} on {host}{path}"]
+    }
+  ]
+}
