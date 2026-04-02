@@ -31,6 +31,10 @@ const DEFAULT_OPTIONS = {
   requestTimeoutMs: 15000,
   maxBodyBytes: 262144,
   maxPreviewChars: 2400,
+  enableVerificationChecks: false,
+  verificationTimeoutMs: 5000,
+  maxVerificationHosts: 4,
+  verificationExpectations: null,
   traceMode: "hybrid",
   ...DEFAULT_BROWSER_OPTIONS
 };
@@ -108,7 +112,11 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
   };
   const profileKey = settings.deviceProfile in DEVICE_PROFILES ? settings.deviceProfile : "ios";
   const profile = DEVICE_PROFILES[profileKey];
-  const normalizedInputUrl = normalizeTraceUrl(inputUrl);
+  const verificationExpectations = normalizeVerificationExpectations(
+    settings.verificationExpectations
+  );
+  const initialRequest = normalizeTraceInput(inputUrl);
+  const normalizedInputUrl = initialRequest.url;
   const inputDetails = describeUrl(normalizedInputUrl);
   const detectedSignals = new Set();
   const artifacts = new Set();
@@ -121,66 +129,92 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
     id: profileKey,
     label: profile.label,
     userAgent: profile.userAgent,
-    defaultHeaders: buildRequestHeaders(profile.userAgent)
+    defaultHeaders: buildRequestHeaders(profile.userAgent),
+    initialRequest: {
+      method: initialRequest.method,
+      headers: initialRequest.headers,
+      body: initialRequest.body || "",
+      payloadPreview: initialRequest.body
+        ? String(initialRequest.body).slice(0, settings.maxPreviewChars)
+        : null
+    }
   };
 
   const inputSemantics = inferUrlSemantics(normalizedInputUrl);
   inputSemantics.signals.forEach((signal) => detectedSignals.add(signal));
   inputSemantics.artifacts.forEach((artifact) => artifacts.add(artifact));
 
-  let currentUrl = normalizedInputUrl;
+  let currentRequest = { ...initialRequest };
   let finalHop = null;
   let httpHopCount = 0;
   let clientHopCount = 0;
   let completedAt = startedAt;
 
   while (httpHopCount + clientHopCount <= settings.maxHops + settings.maxClientHops) {
-    if (visitedUrls.has(currentUrl)) {
-      const loopRequest = buildRequestSnapshot("GET", currentUrl, buildRequestHeaders(profile.userAgent), "");
+    if (visitedUrls.has(currentRequest.url)) {
+      const loopRequest = buildRequestSnapshot(
+        currentRequest.method,
+        currentRequest.url,
+        buildRequestHeaders(profile.userAgent, "", currentRequest.headers, currentRequest.body),
+        "",
+        currentRequest.body
+      );
       events.push({
         step: events.length + 1,
         kind: "error",
         title: "Redirect loop detected",
-        source: currentUrl,
-        target: currentUrl,
+        source: currentRequest.url,
+        target: currentRequest.url,
         statusCode: "loop",
         mechanism: "Loop Guard",
         notes: "Tracing stopped because the same URL was encountered more than once.",
         durationMs: 0,
-        evidence: [`Repeated URL: ${currentUrl}`],
+        evidence: [`Repeated URL: ${currentRequest.url}`],
         request: loopRequest,
         response: createEmptyResponseSnapshot("loop"),
         navigation: createEmptyNavigationSnapshot()
       });
       detectedSignals.add("Redirect loop");
       finalHop = {
-        url: currentUrl,
+        url: currentRequest.url,
         statusCode: "loop",
         type: "error",
-        host: safeUrlHost(currentUrl),
-        details: describeUrl(currentUrl)
+        host: safeUrlHost(currentRequest.url),
+        details: describeUrl(currentRequest.url)
       };
       break;
     }
 
-    visitedUrls.add(currentUrl);
-    hostTrail.push(safeUrlHost(currentUrl));
+    visitedUrls.add(currentRequest.url);
+    hostTrail.push(safeUrlHost(currentRequest.url));
 
-    const currentUrlSemantics = inferUrlSemantics(currentUrl);
+    const currentUrlSemantics = inferUrlSemantics(currentRequest.url);
     currentUrlSemantics.signals.forEach((signal) => detectedSignals.add(signal));
     currentUrlSemantics.artifacts.forEach((artifact) => artifacts.add(artifact));
 
-    const cookieHeader = buildCookieHeader(cookieJar, currentUrl);
-    const requestHeaders = buildRequestHeaders(profile.userAgent, cookieHeader);
-    const requestSnapshot = buildRequestSnapshot("GET", currentUrl, requestHeaders, cookieHeader);
+    const cookieHeader = buildCookieHeader(cookieJar, currentRequest.url);
+    const requestHeaders = buildRequestHeaders(
+      profile.userAgent,
+      cookieHeader,
+      currentRequest.headers,
+      currentRequest.body
+    );
+    const requestSnapshot = buildRequestSnapshot(
+      currentRequest.method,
+      currentRequest.url,
+      requestHeaders,
+      cookieHeader,
+      currentRequest.body
+    );
     const requestStart = performance.now();
 
     let response;
     try {
-      response = await fetch(currentUrl, {
-        method: "GET",
+      response = await fetch(currentRequest.url, {
+        method: currentRequest.method,
         redirect: "manual",
         headers: requestHeaders,
+        body: shouldSendRequestBody(currentRequest.method) ? currentRequest.body || undefined : undefined,
         signal: AbortSignal.timeout(settings.requestTimeoutMs)
       });
     } catch (error) {
@@ -191,8 +225,8 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
         step: events.length + 1,
         kind: "error",
         title: "Request failed",
-        source: currentUrl,
-        target: currentUrl,
+        source: currentRequest.url,
+        target: currentRequest.url,
         statusCode: "fetch-error",
         mechanism: "Network Request",
         notes: readableFetchError(error),
@@ -203,11 +237,11 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
         navigation: createEmptyNavigationSnapshot()
       });
       finalHop = {
-        url: currentUrl,
+        url: currentRequest.url,
         statusCode: "fetch-error",
         type: "error",
-        host: safeUrlHost(currentUrl),
-        details: describeUrl(currentUrl)
+        host: safeUrlHost(currentRequest.url),
+        details: describeUrl(currentRequest.url)
       };
       break;
     }
@@ -220,19 +254,23 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
     const contentLength = response.headers.get("content-length");
     const locationHeader = response.headers.get("location");
     const resolvedLocation = locationHeader
-      ? resolveTargetUrl(currentUrl, locationHeader)
+      ? resolveTargetUrl(currentRequest.url, locationHeader)
+      : null;
+    const refreshHeader = response.headers.get("refresh") || "";
+    const refreshHeaderTarget = refreshHeader
+      ? extractRefreshHeaderTarget(refreshHeader, currentRequest.url)
       : null;
     const responseHeaders = headersToObject(response.headers);
     const setCookieHeaders = getSetCookieHeaders(response.headers);
     const parsedSetCookies = setCookieHeaders
-      .map((header) => parseSetCookieHeader(header, currentUrl))
+      .map((header) => parseSetCookieHeader(header, currentRequest.url))
       .filter(Boolean);
 
     if (parsedSetCookies.length) {
       detectedSignals.add("Cookies issued by service");
-      storeResponseCookies(cookieJar, parsedSetCookies, currentUrl);
+      storeResponseCookies(cookieJar, parsedSetCookies, currentRequest.url);
       artifacts.add(
-        `Cookies set on ${safeUrlHost(currentUrl)}: ${parsedSetCookies.map((cookie) => cookie.name).join(", ")}`
+        `Cookies set on ${safeUrlHost(currentRequest.url)}: ${parsedSetCookies.map((cookie) => cookie.name).join(", ")}`
       );
     } else {
       pruneExpiredCookies(cookieJar);
@@ -248,6 +286,9 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
     if (locationHeader) {
       responseEvidence.push(`Location: ${locationHeader}`);
     }
+    if (refreshHeaderTarget) {
+      responseEvidence.push(`Refresh header: ${refreshHeaderTarget}`);
+    }
     if (parsedSetCookies.length) {
       responseEvidence.push(`Set-Cookie count: ${parsedSetCookies.length}`);
     }
@@ -255,7 +296,7 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
     if (isRedirectStatus(statusCode) && resolvedLocation) {
       httpHopCount += 1;
       detectedSignals.add("HTTP redirect chain");
-      if (isTrackerHop(currentUrl, resolvedLocation)) {
+      if (isTrackerHop(currentRequest.url, resolvedLocation)) {
         detectedSignals.add("Click tracking or redirect gateway");
       }
 
@@ -280,11 +321,11 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
         step: events.length + 1,
         kind: targetIsNonHttp ? "handoff" : httpHopCount === 1 ? "request" : "redirect",
         title: targetIsNonHttp ? "Redirected toward app target" : "HTTP redirect observed",
-        source: currentUrl,
+        source: currentRequest.url,
         target: resolvedLocation,
         statusCode,
         mechanism: targetIsNonHttp ? "HTTP Redirect + App Handoff" : "HTTP Redirect",
-        notes: buildRedirectNote(currentUrl, resolvedLocation, statusCode),
+        notes: buildRedirectNote(currentRequest.url, resolvedLocation, statusCode, currentRequest.method),
         durationMs,
         evidence: responseEvidence,
         request: requestSnapshot,
@@ -328,15 +369,15 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
               intentFallbackUrl: fallbackUrl
             }
           });
-          currentUrl = fallbackUrl;
+          currentRequest = buildFollowUpNavigationRequest(currentRequest, fallbackUrl);
           continue;
         }
 
         finalHop = {
           url: resolvedLocation,
           statusCode,
-          type: "app-target",
-          host: "native app",
+          type: classifyObservedDestinationType(resolvedLocation, statusCode, ""),
+          host: safeUrlHost(resolvedLocation),
           details: describeUrl(resolvedLocation)
         };
         break;
@@ -346,14 +387,14 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
         finalHop = {
           url: resolvedLocation,
           statusCode,
-          type: "app-target",
-          host: "native app",
+          type: classifyObservedDestinationType(resolvedLocation, statusCode, ""),
+          host: safeUrlHost(resolvedLocation),
           details: describeUrl(resolvedLocation)
         };
         break;
       }
 
-      currentUrl = resolvedLocation;
+      currentRequest = buildRedirectFollowUpRequest(currentRequest, resolvedLocation, statusCode);
       continue;
     }
 
@@ -363,10 +404,11 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
 
     const bodyInspection = await inspectResponseBody(
       response,
-      currentUrl,
+      currentRequest.url,
       contentType,
       settings.maxBodyBytes,
-      settings.maxPreviewChars
+      settings.maxPreviewChars,
+      refreshHeaderTarget
     );
 
     const documentEvidence = [...responseEvidence, ...bodyInspection.evidence];
@@ -375,9 +417,28 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
       detectedSignals.add("Meta refresh");
       artifacts.add(`Meta refresh target: ${bodyInspection.metaRefreshTarget}`);
     }
+    if (bodyInspection.refreshHeaderTarget) {
+      detectedSignals.add("HTTP refresh header");
+      artifacts.add(`Refresh header target: ${bodyInspection.refreshHeaderTarget}`);
+    }
     if (bodyInspection.scriptTarget) {
       detectedSignals.add("JavaScript navigation");
       artifacts.add(`JavaScript target: ${bodyInspection.scriptTarget}`);
+    }
+    if (bodyInspection.iframeTargets.length) {
+      detectedSignals.add("Iframe bridge or embedded route");
+      bodyInspection.iframeTargets.forEach((target) => {
+        artifacts.add(`Iframe target: ${target}`);
+      });
+    }
+    if (bodyInspection.serviceWorkerScripts.length) {
+      detectedSignals.add("Service worker registration clue");
+      bodyInspection.serviceWorkerScripts.forEach((target) => {
+        artifacts.add(`Service worker script: ${target}`);
+      });
+    }
+    if (bodyInspection.messageBridgeDetected) {
+      detectedSignals.add("Cross-context message bridge clue");
     }
     if (bodyInspection.appLinkTargets.length) {
       detectedSignals.add("App link metadata");
@@ -414,8 +475,8 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
       step: events.length + 1,
       kind: Number(statusCode) >= 400 ? "error" : "final",
       title: Number(statusCode) >= 400 ? "HTTP error page loaded" : "Document loaded",
-      source: currentUrl,
-      target: currentUrl,
+      source: currentRequest.url,
+      target: currentRequest.url,
       statusCode,
       mechanism: "Document Load",
       notes: buildDocumentNote(statusCode, bodyInspection, contentType, currentUrlSemantics.signals),
@@ -424,8 +485,12 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
       request: requestSnapshot,
       response: documentResponse,
       navigation: {
+        refreshHeaderTarget: bodyInspection.refreshHeaderTarget,
         metaRefreshTarget: bodyInspection.metaRefreshTarget,
         scriptTarget: bodyInspection.scriptTarget,
+        iframeTargets: bodyInspection.iframeTargets,
+        serviceWorkerScripts: bodyInspection.serviceWorkerScripts,
+        messageBridgeDetected: bodyInspection.messageBridgeDetected,
         appLinkTargets: bodyInspection.appLinkTargets,
         intentFallbackUrl: null,
         resolvedTarget: null,
@@ -434,37 +499,53 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
       }
     });
 
-    const followUpTarget = bodyInspection.metaRefreshTarget || bodyInspection.scriptTarget || null;
+    const followUpTarget =
+      bodyInspection.refreshHeaderTarget ||
+      bodyInspection.metaRefreshTarget ||
+      bodyInspection.scriptTarget ||
+      null;
 
     if (followUpTarget) {
       clientHopCount += 1;
       const targetIsNonHttp = hasNonHttpScheme(followUpTarget);
-      const clientMechanism = bodyInspection.metaRefreshTarget
+      const clientMechanism = bodyInspection.refreshHeaderTarget
+        ? "HTTP Refresh Header"
+        : bodyInspection.metaRefreshTarget
         ? "Meta Refresh"
         : "JavaScript Navigation";
 
       events.push({
         step: events.length + 1,
         kind: targetIsNonHttp ? "handoff" : "redirect",
-        title: bodyInspection.metaRefreshTarget
+        title: bodyInspection.refreshHeaderTarget
+          ? "Refresh header redirect detected"
+          : bodyInspection.metaRefreshTarget
           ? "Meta refresh detected"
           : "Client-side navigation detected",
-        source: currentUrl,
+        source: currentRequest.url,
         target: followUpTarget,
         statusCode,
         mechanism: clientMechanism,
         notes: targetIsNonHttp
           ? "The HTML attempted to hand off into an app or non-browser destination after the page loaded."
-          : "The HTML instructed the browser to navigate again after the page loaded.",
+          : bodyInspection.refreshHeaderTarget
+            ? "The HTTP response instructed the browser to navigate again using a Refresh header."
+            : "The HTML instructed the browser to navigate again after the page loaded.",
         durationMs: 0,
-        evidence: bodyInspection.metaRefreshTarget
+        evidence: bodyInspection.refreshHeaderTarget
+          ? [`Refresh header target: ${followUpTarget}`]
+          : bodyInspection.metaRefreshTarget
           ? [`Meta refresh target: ${followUpTarget}`]
           : [`Static JavaScript target: ${followUpTarget}`],
         request: null,
         response: createEmptyResponseSnapshot(clientMechanism),
         navigation: {
+          refreshHeaderTarget: bodyInspection.refreshHeaderTarget,
           metaRefreshTarget: bodyInspection.metaRefreshTarget,
           scriptTarget: bodyInspection.scriptTarget,
+          iframeTargets: bodyInspection.iframeTargets,
+          serviceWorkerScripts: bodyInspection.serviceWorkerScripts,
+          messageBridgeDetected: bodyInspection.messageBridgeDetected,
           appLinkTargets: bodyInspection.appLinkTargets,
           intentFallbackUrl: null,
           resolvedTarget: followUpTarget,
@@ -477,23 +558,23 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
         finalHop = {
           url: followUpTarget,
           statusCode,
-          type: "app-target",
-          host: "native app",
+          type: classifyObservedDestinationType(followUpTarget, statusCode, ""),
+          host: safeUrlHost(followUpTarget),
           details: describeUrl(followUpTarget)
         };
         break;
       }
 
-      currentUrl = followUpTarget;
+      currentRequest = buildFollowUpNavigationRequest(currentRequest, followUpTarget);
       continue;
     }
 
     finalHop = {
-      url: currentUrl,
+      url: currentRequest.url,
       statusCode,
-      type: Number(statusCode) >= 400 ? "error-page" : "final-web",
-      host: safeUrlHost(currentUrl),
-      details: describeUrl(currentUrl)
+      type: classifyObservedDestinationType(currentRequest.url, statusCode, ""),
+      host: safeUrlHost(currentRequest.url),
+      details: describeUrl(currentRequest.url)
     };
     break;
   }
@@ -504,8 +585,8 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
       step: events.length + 1,
       kind: "error",
       title: "Trace limit reached",
-      source: currentUrl,
-      target: currentUrl,
+      source: currentRequest.url,
+      target: currentRequest.url,
       statusCode: "limit",
       mechanism: "Safety Stop",
       notes: "Tracing stopped after reaching the configured hop limit.",
@@ -516,11 +597,11 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
       navigation: createEmptyNavigationSnapshot()
     });
     finalHop = {
-      url: currentUrl,
+      url: currentRequest.url,
       statusCode: "limit",
       type: "error",
-      host: safeUrlHost(currentUrl),
-      details: describeUrl(currentUrl)
+      host: safeUrlHost(currentRequest.url),
+      details: describeUrl(currentRequest.url)
     };
   }
 
@@ -536,6 +617,7 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
     redirectCount,
     handoffCount,
     finalIsApp,
+    finalIsStore: finalHop.type === "app-store-target" || finalHop.type === "play-store-target",
     finalIsWeb,
     detectedSignals
   });
@@ -549,6 +631,21 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
   artifacts.add(`Cookies observed: ${aggregate.totalSetCookies}`);
   artifacts.add(`Query parameters observed: ${aggregate.totalQueryParams}`);
 
+  const linkVerification = settings.enableVerificationChecks
+    ? await runLinkVerificationChecks(
+        buildVerificationTargets(normalizedInputUrl, finalHop.url, hostSummary),
+        {
+          ...settings,
+          verificationExpectations
+        },
+        profile
+      )
+    : [];
+  linkVerification.forEach((check) => {
+    detectedSignals.add(check.signal);
+    artifacts.add(check.summary);
+  });
+
   return {
     id: `trace-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`,
     label: buildTraceLabel(normalizedInputUrl),
@@ -557,7 +654,16 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
     completedAt,
     inputUrl: normalizedInputUrl,
     inputDetails,
+    inputRequest: {
+      method: initialRequest.method,
+      headers: initialRequest.headers,
+      body: initialRequest.body || "",
+      payloadPreview: initialRequest.body
+        ? String(initialRequest.body).slice(0, settings.maxPreviewChars)
+        : null
+    },
     requestProfile,
+    verificationExpectations,
     audienceSummary: buildAudienceSummary({
       redirectCount,
       handoffCount,
@@ -584,13 +690,14 @@ async function traceUrlViaFetch(inputUrl, options = {}) {
     finalHop,
     aggregate,
     sessionCookies: serializeCookies(cookieJar),
+    linkVerification,
     detectedSignals: [...detectedSignals],
     artifacts: [...artifacts],
     events
   };
 }
 
-function buildRequestHeaders(userAgent, cookieHeader = "") {
+function buildRequestHeaders(userAgent, cookieHeader = "", extraHeaders = {}, payload = "") {
   const headers = {
     "user-agent": userAgent,
     accept:
@@ -604,10 +711,19 @@ function buildRequestHeaders(userAgent, cookieHeader = "") {
     headers.cookie = cookieHeader;
   }
 
-  return headers;
+  const merged = {
+    ...headers,
+    ...normalizeRequestHeaders(extraHeaders)
+  };
+
+  if (payload && !merged["content-type"]) {
+    merged["content-type"] = "application/x-www-form-urlencoded; charset=utf-8";
+  }
+
+  return merged;
 }
 
-function buildRequestSnapshot(method, urlString, headers, cookieHeader) {
+function buildRequestSnapshot(method, urlString, headers, cookieHeader, payload = "") {
   const details = describeUrl(urlString);
   return {
     method,
@@ -617,7 +733,7 @@ function buildRequestSnapshot(method, urlString, headers, cookieHeader) {
     headerCount: Object.keys(headers).length,
     cookiesSent: parseCookieHeader(cookieHeader),
     cookieHeader: cookieHeader || "",
-    payloadPreview: null
+    payloadPreview: payload ? String(payload) : null
   };
 }
 
@@ -672,13 +788,96 @@ function createEmptyResponseSnapshot(statusText = "") {
 
 function createEmptyNavigationSnapshot() {
   return {
+    refreshHeaderTarget: null,
     metaRefreshTarget: null,
     scriptTarget: null,
+    iframeTargets: [],
+    serviceWorkerScripts: [],
+    messageBridgeDetected: false,
     appLinkTargets: [],
     intentFallbackUrl: null,
     resolvedTarget: null,
     targetDetails: null,
     targetQueryParams: []
+  };
+}
+
+function normalizeTraceInput(input) {
+  if (typeof input === "string") {
+    return normalizeTraceInputString(input);
+  }
+
+  if (!input || typeof input !== "object") {
+    throw new Error("Each trace input must be a URL string or request descriptor object.");
+  }
+
+  const normalizedUrl = normalizeTraceUrl(input.url || input.href || "");
+  const method = normalizeRequestMethod(input.method || "GET");
+  const headers = normalizeRequestHeaders(input.headers || {});
+  const hasObjectBody = input.body && typeof input.body === "object" && !Buffer.isBuffer(input.body);
+  const body = hasObjectBody ? JSON.stringify(input.body) : input.body ? String(input.body) : "";
+
+  if (body && !headers["content-type"]) {
+    headers["content-type"] = hasObjectBody
+      ? "application/json; charset=utf-8"
+      : "application/x-www-form-urlencoded; charset=utf-8";
+  }
+
+  if (!shouldSendRequestBody(method)) {
+    return {
+      url: normalizedUrl,
+      method,
+      headers,
+      body: ""
+    };
+  }
+
+  return {
+    url: normalizedUrl,
+    method,
+    headers,
+    body
+  };
+}
+
+function normalizeTraceInputString(value) {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error("Each URL must be a non-empty string.");
+  }
+
+  const trimmed = value.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      return normalizeTraceInput(JSON.parse(trimmed));
+    } catch (error) {
+      throw new Error(`Invalid JSON request descriptor: ${error.message}`);
+    }
+  }
+
+  const methodMatch = trimmed.match(
+    /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+?)(?:\s*\|\|\s*(.+))?$/i
+  );
+  if (methodMatch) {
+    const method = normalizeRequestMethod(methodMatch[1]);
+    const url = normalizeTraceUrl(methodMatch[2]);
+    const body = methodMatch[3] ? methodMatch[3].trim() : "";
+    const headers = {};
+    if (body && shouldSendRequestBody(method)) {
+      headers["content-type"] = "application/x-www-form-urlencoded; charset=utf-8";
+    }
+    return {
+      url,
+      method,
+      headers,
+      body: shouldSendRequestBody(method) ? body : ""
+    };
+  }
+
+  return {
+    url: normalizeTraceUrl(trimmed),
+    method: "GET",
+    headers: {},
+    body: ""
   };
 }
 
@@ -696,6 +895,65 @@ function normalizeTraceUrl(inputUrl) {
     throw new Error(`Only http(s) URLs are supported for live tracing: ${trimmed}`);
   }
   return parsed.toString();
+}
+
+function normalizeRequestMethod(method) {
+  const normalized = String(method || "GET").trim().toUpperCase();
+  const allowedMethods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
+  if (!allowedMethods.has(normalized)) {
+    throw new Error(`Unsupported request method: ${method}`);
+  }
+  return normalized;
+}
+
+function normalizeRequestHeaders(headers) {
+  if (!headers || typeof headers !== "object") {
+    return {};
+  }
+
+  return Object.fromEntries(
+    Object.entries(headers)
+      .filter(([key, value]) => key && value !== undefined && value !== null && key !== "method")
+      .map(([key, value]) => [String(key).toLowerCase(), String(value)])
+  );
+}
+
+function shouldSendRequestBody(method) {
+  return ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(
+    normalizeRequestMethod(method || "GET")
+  );
+}
+
+function buildRedirectFollowUpRequest(previousRequest, nextUrl, statusCode) {
+  const previousMethod = normalizeRequestMethod(previousRequest.method || "GET");
+  let nextMethod = previousMethod;
+  let nextBody = previousRequest.body || "";
+  const nextHeaders = { ...normalizeRequestHeaders(previousRequest.headers || {}) };
+
+  if (Number(statusCode) === 303 || [301, 302].includes(Number(statusCode))) {
+    if (previousMethod !== "GET" && previousMethod !== "HEAD") {
+      nextMethod = "GET";
+      nextBody = "";
+      delete nextHeaders["content-type"];
+      delete nextHeaders["content-length"];
+    }
+  }
+
+  return {
+    url: nextUrl,
+    method: nextMethod,
+    headers: nextHeaders,
+    body: shouldSendRequestBody(nextMethod) ? nextBody : ""
+  };
+}
+
+function buildFollowUpNavigationRequest(previousRequest, nextUrl) {
+  return {
+    url: nextUrl,
+    method: "GET",
+    headers: {},
+    body: ""
+  };
 }
 
 function describeUrl(urlString) {
@@ -939,9 +1197,16 @@ function shouldCaptureTextPreview(contentType) {
   );
 }
 
-async function inspectResponseBody(response, currentUrl, contentType, maxBodyBytes, maxPreviewChars) {
+async function inspectResponseBody(
+  response,
+  currentUrl,
+  contentType,
+  maxBodyBytes,
+  maxPreviewChars,
+  refreshHeaderTarget = null
+) {
   if (!shouldCaptureTextPreview(contentType)) {
-    return createEmptyBodyInspection();
+    return createEmptyBodyInspection(refreshHeaderTarget);
   }
 
   const bodySample = await readBodySnippet(response, maxBodyBytes);
@@ -954,16 +1219,37 @@ async function inspectResponseBody(response, currentUrl, contentType, maxBodyByt
   const scriptTarget = shouldInspectBody(contentType)
     ? extractScriptNavigationTarget(previewText, currentUrl)
     : null;
+  const iframeTargets = shouldInspectBody(contentType)
+    ? extractIframeTargets(previewText, currentUrl)
+    : [];
+  const serviceWorkerScripts = shouldInspectBody(contentType)
+    ? extractServiceWorkerScripts(previewText, currentUrl)
+    : [];
+  const messageBridgeDetected = shouldInspectBody(contentType)
+    ? detectMessageBridge(previewText)
+    : false;
   const appLinkTargets = shouldInspectBody(contentType)
     ? extractAppLinkTargets(previewText, currentUrl)
     : [];
   const evidence = [];
 
+  if (refreshHeaderTarget) {
+    evidence.push(`Refresh header: ${refreshHeaderTarget}`);
+  }
   if (metaRefreshTarget) {
     evidence.push(`Meta refresh: ${metaRefreshTarget}`);
   }
   if (scriptTarget) {
     evidence.push(`Script target: ${scriptTarget}`);
+  }
+  if (iframeTargets.length) {
+    evidence.push(`Iframe targets: ${iframeTargets.join(", ")}`);
+  }
+  if (serviceWorkerScripts.length) {
+    evidence.push(`Service worker scripts: ${serviceWorkerScripts.join(", ")}`);
+  }
+  if (messageBridgeDetected) {
+    evidence.push("Cross-context message bridge markers detected");
   }
   if (appLinkTargets.length) {
     evidence.push(`App link markers: ${appLinkTargets.join(", ")}`);
@@ -973,8 +1259,12 @@ async function inspectResponseBody(response, currentUrl, contentType, maxBodyByt
   }
 
   return {
+    refreshHeaderTarget,
     metaRefreshTarget,
     scriptTarget,
+    iframeTargets,
+    serviceWorkerScripts,
+    messageBridgeDetected,
     appLinkTargets,
     bodyPreview,
     bodyBytesSampled: bodySample.byteLength,
@@ -983,10 +1273,14 @@ async function inspectResponseBody(response, currentUrl, contentType, maxBodyByt
   };
 }
 
-function createEmptyBodyInspection() {
+function createEmptyBodyInspection(refreshHeaderTarget = null) {
   return {
+    refreshHeaderTarget,
     metaRefreshTarget: null,
     scriptTarget: null,
+    iframeTargets: [],
+    serviceWorkerScripts: [],
+    messageBridgeDetected: false,
     appLinkTargets: [],
     bodyPreview: "",
     bodyBytesSampled: 0,
@@ -1060,6 +1354,20 @@ function extractMetaRefreshTarget(html, baseUrl) {
   return resolveTargetUrl(baseUrl, stripWrappingQuotes(urlMatch[1].trim()));
 }
 
+function extractRefreshHeaderTarget(headerValue, baseUrl) {
+  const text = String(headerValue || "").trim();
+  if (!text) {
+    return null;
+  }
+
+  const urlMatch = text.match(/url\s*=\s*(.+)$/i);
+  if (!urlMatch?.[1]) {
+    return null;
+  }
+
+  return resolveTargetUrl(baseUrl, stripWrappingQuotes(urlMatch[1].trim()));
+}
+
 function extractScriptNavigationTarget(html, baseUrl) {
   const patterns = [
     /window\.location(?:\.href)?\s*=\s*["']([^"']+)["']/i,
@@ -1079,6 +1387,51 @@ function extractScriptNavigationTarget(html, baseUrl) {
   return null;
 }
 
+function extractIframeTargets(html, baseUrl) {
+  const targets = new Set();
+  const iframePattern = /<iframe[^>]+src=["']([^"']+)["']/gi;
+
+  let match = iframePattern.exec(html);
+  while (match) {
+    const resolved = resolveTargetUrl(baseUrl, stripWrappingQuotes(match[1].trim()));
+    if (resolved) {
+      targets.add(resolved);
+    }
+    match = iframePattern.exec(html);
+  }
+
+  return [...targets];
+}
+
+function extractServiceWorkerScripts(html, baseUrl) {
+  const targets = new Set();
+  const patterns = [
+    /serviceWorker\.register\(\s*["']([^"']+)["']/gi,
+    /navigator\.serviceWorker\.register\(\s*["']([^"']+)["']/gi
+  ];
+
+  patterns.forEach((pattern) => {
+    let match = pattern.exec(html);
+    while (match) {
+      const resolved = resolveTargetUrl(baseUrl, stripWrappingQuotes(match[1].trim()));
+      if (resolved) {
+        targets.add(resolved);
+      }
+      match = pattern.exec(html);
+    }
+  });
+
+  return [...targets];
+}
+
+function detectMessageBridge(html) {
+  return (
+    /postMessage\s*\(/i.test(html) ||
+    /addEventListener\(\s*["']message["']/i.test(html) ||
+    /\.onmessage\s*=/i.test(html)
+  );
+}
+
 function extractAppLinkTargets(html, baseUrl) {
   const targets = new Set();
   const metaPattern =
@@ -1087,7 +1440,7 @@ function extractAppLinkTargets(html, baseUrl) {
   let match = metaPattern.exec(html);
   while (match) {
     const resolved = resolveTargetUrl(baseUrl, stripWrappingQuotes(match[1].trim()));
-    if (resolved && hasNonHttpScheme(resolved)) {
+    if (resolved && (hasNonHttpScheme(resolved) || isStoreTarget(resolved))) {
       targets.add(resolved);
     }
     match = metaPattern.exec(html);
@@ -1098,7 +1451,7 @@ function extractAppLinkTargets(html, baseUrl) {
   while (match) {
     const href = stripWrappingQuotes(match[1].trim());
     const resolved = resolveTargetUrl(baseUrl, href);
-    if (resolved && hasNonHttpScheme(resolved)) {
+    if (resolved && (hasNonHttpScheme(resolved) || isStoreTarget(resolved))) {
       targets.add(resolved);
     }
     match = anchorPattern.exec(html);
@@ -1140,6 +1493,43 @@ function extractIntentFallbackUrl(intentUrl) {
   }
 }
 
+function extractUrlScheme(target) {
+  const match = String(target || "").match(/^([a-z][a-z0-9+.-]*):/i);
+  return match ? match[1].toLowerCase() : "";
+}
+
+function classifyStoreTarget(target) {
+  const scheme = extractUrlScheme(target);
+  if (scheme === "itms-apps" || scheme === "itms-services") {
+    return "app-store-target";
+  }
+  if (scheme === "market") {
+    return "play-store-target";
+  }
+
+  try {
+    const url = new URL(String(target || ""));
+    const host = url.host.toLowerCase();
+    const path = url.pathname.toLowerCase();
+
+    if (host === "apps.apple.com" || host === "itunes.apple.com") {
+      return "app-store-target";
+    }
+
+    if (host === "play.google.com" && path.startsWith("/store/apps")) {
+      return "play-store-target";
+    }
+  } catch (_error) {
+    return "";
+  }
+
+  return "";
+}
+
+function isStoreTarget(target) {
+  return Boolean(classifyStoreTarget(target));
+}
+
 function hasNonHttpScheme(target) {
   if (!target) {
     return false;
@@ -1153,6 +1543,13 @@ function hasNonHttpScheme(target) {
 }
 
 function safeUrlHost(value) {
+  const storeType = classifyStoreTarget(value);
+  if (storeType === "app-store-target") {
+    return "App Store";
+  }
+  if (storeType === "play-store-target") {
+    return "Play Store";
+  }
   try {
     return new URL(value).host;
   } catch (_error) {
@@ -1177,13 +1574,13 @@ function readableFetchError(error) {
   return error.message || String(error);
 }
 
-function buildRedirectNote(sourceUrl, targetUrl, statusCode) {
+function buildRedirectNote(sourceUrl, targetUrl, statusCode, method = "GET") {
   const sourceHost = safeUrlHost(sourceUrl);
   const targetHost = safeUrlHost(targetUrl);
   if (targetHost !== sourceHost) {
-    return `The server responded with ${statusCode} and moved the request from ${sourceHost} to ${targetHost}.`;
+    return `The server responded with ${statusCode} and moved the ${method} request from ${sourceHost} to ${targetHost}.`;
   }
-  return `The server responded with ${statusCode} and pointed the browser to another destination on the same host.`;
+  return `The server responded with ${statusCode} and pointed the ${method} request to another destination on the same host.`;
 }
 
 function buildDocumentNote(statusCode, inspection, contentType, semanticSignals = []) {
@@ -1201,8 +1598,14 @@ function buildDocumentNote(statusCode, inspection, contentType, semanticSignals 
   ) {
     return `The request ended on a ${statusCode} document response, but the URL itself looks like a mobile deep-link landing route, so browser success does not prove the journey is truly finished.`;
   }
-  if (inspection.metaRefreshTarget || inspection.scriptTarget) {
+  if (inspection.refreshHeaderTarget || inspection.metaRefreshTarget || inspection.scriptTarget) {
     return "The page loaded successfully but also advertised another navigation step in the HTML.";
+  }
+  if (inspection.iframeTargets?.length) {
+    return "The page loaded successfully and embedded iframe routes that may continue or influence the journey afterward.";
+  }
+  if (inspection.serviceWorkerScripts?.length || inspection.messageBridgeDetected) {
+    return "The page loaded successfully and advertised service-worker or message-bridge logic that may continue the journey outside a normal redirect chain.";
   }
   if (shouldInspectBody(contentType) && inspection.appLinkTargets.length) {
     return "The page loaded successfully and exposed app-link metadata or custom-scheme targets.";
@@ -1212,6 +1615,231 @@ function buildDocumentNote(statusCode, inspection, contentType, semanticSignals 
 
 function summarizeHostTrail(hostTrail) {
   return [...new Set(hostTrail.filter(Boolean))];
+}
+
+function buildVerificationTargets(inputUrl, finalUrl, hostSummary) {
+  const candidates = new Map();
+  [inputUrl, finalUrl]
+    .filter(Boolean)
+    .forEach((value) => {
+      try {
+        const url = new URL(value);
+        if (url.protocol === "https:" || isLocalVerificationOrigin(url)) {
+          candidates.set(url.origin, url.origin);
+        }
+      } catch (_error) {
+        // Ignore invalid values.
+      }
+    });
+
+  hostSummary.forEach((host) => {
+    if (!host || host === "Unknown host" || host === "App Store" || host === "Play Store") {
+      return;
+    }
+    if (!host.includes(".")) {
+      return;
+    }
+    if (isLoopbackHost(host)) {
+      candidates.set(`http://${host}`, `http://${host}`);
+    } else {
+      candidates.set(`https://${host}`, `https://${host}`);
+    }
+  });
+
+  return [...candidates.values()];
+}
+
+function isLocalVerificationOrigin(url) {
+  return Boolean(url) && url.protocol === "http:" && isLoopbackHost(url.hostname);
+}
+
+function isLoopbackHost(hostname) {
+  const normalized = String(hostname || "").toLowerCase();
+  return normalized === "localhost" || normalized === "127.0.0.1" || normalized === "::1";
+}
+
+async function runLinkVerificationChecks(targetOrigins, settings, profile) {
+  const uniqueOrigins = [...new Set(targetOrigins)].slice(0, settings.maxVerificationHosts || 4);
+  const expectations = normalizeVerificationExpectations(settings.verificationExpectations);
+  const checks = [];
+
+  for (const origin of uniqueOrigins) {
+    const hostChecks = await probeUniversalLinkFiles(origin, settings, profile, expectations);
+    checks.push(...hostChecks);
+  }
+
+  return checks;
+}
+
+async function probeUniversalLinkFiles(origin, settings, profile, expectations) {
+  const routes = [
+    {
+      kind: "apple",
+      url: `${origin}/.well-known/apple-app-site-association`,
+      signal: "Apple universal link file detected",
+      missingSignal: "Apple universal link file missing"
+    },
+    {
+      kind: "android",
+      url: `${origin}/.well-known/assetlinks.json`,
+      signal: "Android app link file detected",
+      missingSignal: "Android app link file missing"
+    }
+  ];
+
+  const checks = [];
+  for (const route of routes) {
+    try {
+      const response = await fetch(route.url, {
+        method: "GET",
+        redirect: "manual",
+        headers: buildRequestHeaders(profile.userAgent),
+        signal: AbortSignal.timeout(settings.verificationTimeoutMs || 5000)
+      });
+
+      const bodyText =
+        response.ok && response.headers.get("content-type")?.includes("json")
+          ? await response.text()
+          : response.ok
+            ? await response.text()
+            : "";
+      const identifiers = route.kind === "apple"
+        ? extractAppleAssociationIds(bodyText)
+        : extractAssetLinkPackages(bodyText);
+      const detailCount = identifiers.length;
+      const statusCode = response.status;
+      const ok = statusCode >= 200 && statusCode < 300;
+      const expectedIdentifiers =
+        route.kind === "apple" ? expectations.appleAppIds : expectations.androidPackages;
+      const matchedIdentifiers = expectedIdentifiers.filter((value) => identifiers.includes(value));
+      const hasExpectations = expectedIdentifiers.length > 0;
+      const matchedExpectedIdentifiers = hasExpectations && matchedIdentifiers.length > 0;
+      const matchState = !hasExpectations ? "not-requested" : matchedExpectedIdentifiers ? "matched" : "unmatched";
+      const signal = ok
+        ? matchedExpectedIdentifiers
+          ? `${hostLabelForVerification(route.kind)} matched expected identifier`
+          : route.signal
+        : route.missingSignal;
+
+      checks.push({
+        host: safeUrlHost(origin),
+        origin,
+        kind: route.kind,
+        statusCode,
+        ok,
+        identifiers,
+        expectedIdentifiers,
+        matchedIdentifiers,
+        matchState,
+        detailsCount: detailCount,
+        signal,
+        summary: ok
+          ? buildVerificationSummary({
+              kind: route.kind,
+              host: safeUrlHost(origin),
+              statusCode,
+              identifiers,
+              expectedIdentifiers,
+              matchedIdentifiers
+            })
+          : `${hostLabelForVerification(route.kind)} verification file missing on ${safeUrlHost(origin)} (${statusCode}).`
+      });
+    } catch (error) {
+      checks.push({
+        host: safeUrlHost(origin),
+        origin,
+        kind: route.kind,
+        statusCode: "unavailable",
+        ok: false,
+        detailsCount: 0,
+        signal: `${hostLabelForVerification(route.kind)} verification check unavailable`,
+        summary: `${hostLabelForVerification(route.kind)} verification check unavailable on ${safeUrlHost(origin)} (${error.message || "request failed"}).`
+      });
+    }
+  }
+
+  return checks;
+}
+
+function hostLabelForVerification(kind) {
+  return kind === "apple" ? "Apple universal link" : "Android app link";
+}
+
+function normalizeVerificationExpectations(expectations) {
+  const input = expectations && typeof expectations === "object" ? expectations : {};
+  return {
+    appleAppIds: normalizeIdentifierList(input.appleAppIds || input.apple || []),
+    androidPackages: normalizeIdentifierList(input.androidPackages || input.android || [])
+  };
+}
+
+function normalizeIdentifierList(values) {
+  const source = Array.isArray(values)
+    ? values
+    : typeof values === "string"
+      ? values.split(/[\r\n,]+/)
+      : [];
+
+  return [...new Set(
+    source
+      .map((value) => String(value || "").trim())
+      .filter(Boolean)
+  )];
+}
+
+function extractAppleAssociationIds(bodyText) {
+  try {
+    const parsed = JSON.parse(String(bodyText || ""));
+    const detailIds = Array.isArray(parsed?.applinks?.details)
+      ? parsed.applinks.details.flatMap((entry) => {
+          const direct = entry?.appID ? [String(entry.appID)] : [];
+          const nested = Array.isArray(entry?.appIDs) ? entry.appIDs.map((value) => String(value)) : [];
+          return [...direct, ...nested];
+        })
+      : [];
+    return [...new Set(detailIds.filter(Boolean))];
+  } catch (_error) {
+    return [];
+  }
+}
+
+function extractAssetLinkPackages(bodyText) {
+  try {
+    const parsed = JSON.parse(String(bodyText || ""));
+    const packages = Array.isArray(parsed)
+      ? parsed
+          .map((entry) => entry?.target?.package_name)
+          .filter(Boolean)
+          .map((value) => String(value))
+      : [];
+    return [...new Set(packages)];
+  } catch (_error) {
+    return [];
+  }
+}
+
+function buildVerificationSummary({
+  kind,
+  host,
+  statusCode,
+  identifiers,
+  expectedIdentifiers,
+  matchedIdentifiers
+}) {
+  const identifierLabel = kind === "apple" ? "App IDs" : "Packages";
+  const identifierSummary = identifiers.length
+    ? `${identifierLabel}: ${identifiers.join(", ")}.`
+    : `${identifierLabel}: none declared.`;
+
+  if (!expectedIdentifiers.length) {
+    return `${hostLabelForVerification(kind)} verification file detected on ${host} (${statusCode}). ${identifierSummary}`;
+  }
+
+  if (matchedIdentifiers.length) {
+    return `${hostLabelForVerification(kind)} verification file detected on ${host} (${statusCode}). ${identifierSummary} Matched expected identifiers: ${matchedIdentifiers.join(", ")}.`;
+  }
+
+  return `${hostLabelForVerification(kind)} verification file detected on ${host} (${statusCode}). ${identifierSummary} Expected identifiers were not matched: ${expectedIdentifiers.join(", ")}.`;
 }
 
 function buildAggregateSummary(events, hostSummary, inputDetails, finalHop, cookieJar) {
@@ -1261,7 +1889,7 @@ function buildAggregateSummary(events, hostSummary, inputDetails, finalHop, cook
   };
 }
 
-function buildVerdict({ hasError, redirectCount, handoffCount, finalIsApp, finalIsWeb, detectedSignals }) {
+function buildVerdict({ hasError, redirectCount, handoffCount, finalIsApp, finalIsStore, finalIsWeb, detectedSignals }) {
   if (hasError) {
     return {
       tone: "danger",
@@ -1274,6 +1902,13 @@ function buildVerdict({ hasError, redirectCount, handoffCount, finalIsApp, final
       tone: "success",
       label: "App target detected",
       reason: "The trace reached a custom app scheme or intent-style destination."
+    };
+  }
+  if (finalIsStore) {
+    return {
+      tone: "info",
+      label: "Store destination detected",
+      reason: "The trace reached an App Store or Play Store destination."
     };
   }
   if (
@@ -1330,6 +1965,8 @@ function buildAudienceSummary({ redirectCount, handoffCount, finalHop, detectedS
 
   if (handoffCount > 0 || finalHop.type === "app-target") {
     parts.push("The journey included an app-opening clue such as a custom scheme, intent URL, or client-side handoff.");
+  } else if (finalHop.type === "app-store-target" || finalHop.type === "play-store-target") {
+    parts.push("The journey ended on a store destination rather than a normal web page.");
   } else if (finalHop.type === "final-web") {
     parts.push("The journey stayed in the browser and ended on a web page.");
   }
@@ -1398,6 +2035,9 @@ function buildUserOutcome({ finalHop, handoffCount, redirectCount, hasError }) {
   if (finalHop.type === "app-target") {
     return "The user was likely handed toward the native app, although backend tracing cannot prove that the app really opened on a real device.";
   }
+  if (finalHop.type === "app-store-target" || finalHop.type === "play-store-target") {
+    return "The user was likely sent to the app store instead of landing in the app itself.";
+  }
   if (handoffCount > 0 && finalHop.type === "final-web") {
     return "The user reached a web page, but there were signs that the page also tried to launch an app or another destination.";
   }
@@ -1445,6 +2085,7 @@ async function runBrowserObservation(fetchTrace, settings) {
     return await observe(fetchTrace.inputUrl, {
       deviceProfile: fetchTrace.requestProfile?.id || settings.deviceProfile || "ios",
       requestProfile: fetchTrace.requestProfile,
+      initialRequest: fetchTrace.inputRequest || null,
       browserNavigationTimeoutMs: settings.browserNavigationTimeoutMs,
       browserSettlingTimeMs: settings.browserSettlingTimeMs,
       maxPayloadPreviewChars: settings.maxPreviewChars
@@ -1515,6 +2156,9 @@ function mergeHybridTrace(fetchTrace, browserObservation, requestedMode) {
     redirectCount: combinedRedirectCount,
     handoffCount: combinedHandoffCount,
     finalIsApp: latestObservedDestination.type === "app-target",
+    finalIsStore:
+      latestObservedDestination.type === "app-store-target" ||
+      latestObservedDestination.type === "play-store-target",
     finalIsWeb: latestObservedDestination.type === "final-web",
     detectedSignals
   });
@@ -1669,6 +2313,16 @@ function shouldIncludeBrowserJourneyEvent(event, fetchUrlSet) {
 
   if (
     [
+      "browser iframe navigation",
+      "browser message bridge",
+      "browser service worker"
+    ].includes(mechanism)
+  ) {
+    return false;
+  }
+
+  if (
+    [
       "browser app launch attempt",
       "browser cookie write",
       "browser cookie delete",
@@ -1730,9 +2384,11 @@ function buildLatestObservedDestination(finalHop, browserObservation) {
     return {
       url: browserObservation.finalUrl,
       statusCode: browserObservation.finalStatusCode || finalHop.statusCode,
-      type: isSuccessfulDocumentStatus(browserObservation.finalStatusCode)
-        ? "final-web"
-        : finalHop.type,
+      type: classifyObservedDestinationType(
+        browserObservation.finalUrl,
+        browserObservation.finalStatusCode || finalHop.statusCode,
+        finalHop.type
+      ),
       host: safeUrlHost(browserObservation.finalUrl),
       details: browserObservation.finalDetails || describeUrl(browserObservation.finalUrl)
     };
@@ -1774,6 +2430,11 @@ function resolveLatestObservedStatusCode(event, browserObservation, finalHop) {
 }
 
 function classifyObservedDestinationType(target, statusCode, fallbackType) {
+  const storeType = classifyStoreTarget(target);
+  if (storeType) {
+    return storeType;
+  }
+
   if (hasNonHttpScheme(target)) {
     return "app-target";
   }
@@ -1785,7 +2446,7 @@ function classifyObservedDestinationType(target, statusCode, fallbackType) {
     return "final-web";
   }
 
-  if (fallbackType === "app-target") {
+  if (["app-target", "app-store-target", "play-store-target"].includes(fallbackType)) {
     return "final-web";
   }
 

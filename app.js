@@ -20,6 +20,8 @@ const els = {
   urlInput: document.querySelector("#urlInput"),
   deviceProfileSelect: document.querySelector("#deviceProfileSelect"),
   traceModeSelect: document.querySelector("#traceModeSelect"),
+  appleAppIdsInput: document.querySelector("#appleAppIdsInput"),
+  androidPackagesInput: document.querySelector("#androidPackagesInput"),
   traceMessage: document.querySelector("#traceMessage"),
   backendStatus: document.querySelector("#backendStatus"),
   simpleModeButton: document.querySelector("#simpleModeButton"),
@@ -296,6 +298,16 @@ function shouldIncludeBrowserJourneyEvent(event, fetchUrlSet) {
 
   if (
     [
+      "browser iframe navigation",
+      "browser message bridge",
+      "browser service worker"
+    ].includes(mechanism)
+  ) {
+    return false;
+  }
+
+  if (
+    [
       "browser app launch attempt",
       "browser cookie write",
       "browser cookie delete",
@@ -334,7 +346,10 @@ function journeyEventSignature(event) {
 
 const NON_HOP_JOURNEY_MECHANISMS = new Set([
   "browser cookie write",
-  "browser cookie delete"
+  "browser cookie delete",
+  "browser message bridge",
+  "browser service worker",
+  "browser iframe navigation"
 ]);
 
 function isCookieMutationEvent(event) {
@@ -1565,9 +1580,13 @@ function renderTechnicalSection(trace) {
       <div class="inspector-grid">
         ${renderOverviewCard("Request profile", [
           `Profile: ${trace.requestProfile?.label || trace.platform || "unknown"}`,
+          `Initial method: ${trace.inputRequest?.method || "GET"}`,
           `User-Agent: ${(trace.requestProfile?.userAgent || "").slice(0, 88) || "Not captured"}`,
           `Cookies in jar: ${trace.sessionCookies?.length || 0}`,
-          `Body bytes sampled: ${trace.aggregate?.totalBodyBytesSampled || 0}`
+          `Body bytes sampled: ${trace.aggregate?.totalBodyBytesSampled || 0}`,
+          `Expected Apple IDs: ${trace.verificationExpectations?.appleAppIds?.length || 0}`,
+          `Expected Android packages: ${trace.verificationExpectations?.androidPackages?.length || 0}`,
+          trace.inputRequest?.payloadPreview ? `Initial payload: ${trace.inputRequest.payloadPreview}` : "Initial payload: none"
         ])}
         ${renderOverviewCard("Observed query keys", [
           trace.aggregate?.queryParamKeys?.length
@@ -1592,6 +1611,7 @@ function renderTechnicalSection(trace) {
           "Default request headers",
           trace.requestProfile?.defaultHeaders || {}
         )}
+        ${renderLinkVerificationPanel("Universal/App Link verification", trace.linkVerification || [])}
       </div>
     </section>
   `;
@@ -2094,11 +2114,13 @@ function renderNavigationPanel(navigation) {
       ${renderMetaTable([
         ["Meta refresh", navigation.metaRefreshTarget || "None"],
         ["JavaScript target", navigation.scriptTarget || "None"],
+        ["Message bridge", navigation.messageBridgeDetected ? "Detected" : "None"],
         ["Intent fallback", navigation.intentFallbackUrl || "None"],
         ["Resolved target", navigation.resolvedTarget || "None"]
       ])}
       ${renderParamPanel("Target query parameters", navigation.targetQueryParams || [])}
       ${renderTokenPanel("App link targets", navigation.appLinkTargets || [])}
+      ${renderTokenPanel("Service worker scripts", navigation.serviceWorkerScripts || [])}
     </section>
   `;
 }
@@ -2274,6 +2296,51 @@ function renderCookieActivityPanel(title, events) {
             </div>
           `
           : `<p class="summary-copy evidence-empty">No client-side cookie changes were captured.</p>`
+      }
+    </div>
+  `;
+}
+
+function renderLinkVerificationPanel(title, checks) {
+  return `
+    <div class="panel-subsection panel-subsection-evidence">
+      ${renderSubsectionHeader(title, checks.length, "check")}
+      ${
+        checks.length
+          ? `
+            <div class="cookie-evidence-list">
+              ${checks
+                .map(
+                  (check) => `
+                    <article class="cookie-evidence-row">
+                      <div class="cookie-evidence-top">
+                        <strong class="cookie-evidence-name">${escapeHtml(check.host || check.origin || "Unknown host")}</strong>
+                        <span class="cookie-evidence-meta">${escapeHtml(check.kind || "verification")} • ${escapeHtml(String(check.statusCode ?? "n/a"))}</span>
+                      </div>
+                      <div class="summary-copy">${escapeHtml(check.signal || "Verification check")}</div>
+                      <div class="evidence-value">${renderDisplayValue(check.summary || "No verification summary captured.")}</div>
+                      ${
+                        Array.isArray(check.identifiers) && check.identifiers.length
+                          ? `<div class="summary-copy">Declared identifiers: ${check.identifiers.map((value) => escapeHtml(value)).join(", ")}</div>`
+                          : ""
+                      }
+                      ${
+                        Array.isArray(check.expectedIdentifiers) && check.expectedIdentifiers.length
+                          ? `<div class="summary-copy">Expected identifiers: ${check.expectedIdentifiers.map((value) => escapeHtml(value)).join(", ")}</div>`
+                          : ""
+                      }
+                      ${
+                        Array.isArray(check.matchedIdentifiers) && check.matchedIdentifiers.length
+                          ? `<div class="summary-copy">Matched identifiers: ${check.matchedIdentifiers.map((value) => escapeHtml(value)).join(", ")}</div>`
+                          : ""
+                      }
+                    </article>
+                  `
+                )
+                .join("")}
+            </div>
+          `
+          : `<p class="summary-copy evidence-empty">No universal-link or app-link verification checks were recorded for this trace.</p>`
       }
     </div>
   `;
@@ -2478,6 +2545,15 @@ function parseUrlLines(text) {
     .map((line) => line.trim())
     .filter(Boolean);
   return [...new Set(lines)];
+}
+
+function parseIdentifierLines(text) {
+  return [...new Set(
+    String(text || "")
+      .split(/[\r\n,]+/)
+      .map((value) => value.trim())
+      .filter(Boolean)
+  )];
 }
 
 async function apiRequest(path, options = {}) {
@@ -2695,13 +2771,15 @@ async function loadSavedTraces(showMessage = true) {
 async function runLiveTrace() {
   const urls = parseUrlLines(els.urlInput.value);
   if (!urls.length) {
-    setTraceMessage("Paste one or more URLs first, using one URL per line.", "error");
+    setTraceMessage("Paste one or more starting requests first, using one request descriptor per line.", "error");
     return;
   }
+  const appleAppIds = parseIdentifierLines(els.appleAppIdsInput?.value || "");
+  const androidPackages = parseIdentifierLines(els.androidPackagesInput?.value || "");
 
   setLoading(true);
   setTraceMessage(
-    `Tracing ${urls.length} independent URL session${urls.length === 1 ? "" : "s"} through the backend with ${els.traceModeSelect.selectedOptions[0].textContent}.`,
+    `Tracing ${urls.length} independent request session${urls.length === 1 ? "" : "s"} through the backend with ${els.traceModeSelect.selectedOptions[0].textContent}.`,
     "success"
   );
 
@@ -2711,7 +2789,11 @@ async function runLiveTrace() {
       body: JSON.stringify({
         urls,
         deviceProfile: els.deviceProfileSelect.value,
-        traceMode: els.traceModeSelect.value
+        traceMode: els.traceModeSelect.value,
+        verificationExpectations: {
+          appleAppIds,
+          androidPackages
+        }
       })
     });
 
@@ -2723,7 +2805,7 @@ async function runLiveTrace() {
     );
     loadTraces(traces, traces[0]?.id || null);
     setTraceMessage(
-      `Traced ${traces.length} independent URL session${traces.length === 1 ? "" : "s"} using the ${els.deviceProfileSelect.selectedOptions[0].textContent} profile and ${els.traceModeSelect.selectedOptions[0].textContent}.`,
+      `Traced ${traces.length} independent request session${traces.length === 1 ? "" : "s"} using the ${els.deviceProfileSelect.selectedOptions[0].textContent} profile and ${els.traceModeSelect.selectedOptions[0].textContent}.`,
       "success"
     );
   } catch (error) {
