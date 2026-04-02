@@ -3,6 +3,12 @@ const http = require("node:http");
 const path = require("node:path");
 const { DEVICE_PROFILES, getTraceCapabilities, traceBatch } = require("./tracer");
 const { exportTraceResult, getExportCapabilities, normalizeExportFormat } = require("./exporter");
+const {
+  buildFixtureOrigin,
+  getFixtureManifest,
+  getFixtureResponse,
+  renderFixturePage
+} = require("./fixtures");
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -67,6 +73,21 @@ async function readJsonBody(request) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
+async function readTextBody(request) {
+  const chunks = [];
+  let totalLength = 0;
+
+  for await (const chunk of request) {
+    totalLength += chunk.length;
+    if (totalLength > 1024 * 1024) {
+      throw new Error("Request body is too large.");
+    }
+    chunks.push(chunk);
+  }
+
+  return chunks.length ? Buffer.concat(chunks).toString("utf8") : "";
+}
+
 function sendJson(response, statusCode, payload) {
   const body = JSON.stringify(payload, null, 2);
   response.writeHead(statusCode, {
@@ -90,6 +111,16 @@ function sendBuffer(response, statusCode, payload) {
   response.end(payload.body);
 }
 
+function sendText(response, statusCode, body, contentType = "text/plain; charset=utf-8", headers = {}) {
+  const payload = typeof body === "string" ? body : String(body || "");
+  response.writeHead(statusCode, {
+    "Content-Type": contentType,
+    "Cache-Control": "no-store",
+    ...headers
+  });
+  response.end(payload);
+}
+
 async function sendStaticFile(response, filePath) {
   const absolutePath = path.join(__dirname, filePath);
   try {
@@ -106,7 +137,15 @@ async function sendStaticFile(response, filePath) {
 
 function normalizeSubmittedUrls(payload) {
   if (Array.isArray(payload?.urls)) {
-    return payload.urls.map((url) => String(url).trim()).filter(Boolean);
+    return payload.urls
+      .map((entry) => {
+        if (entry && typeof entry === "object") {
+          return entry;
+        }
+        const value = String(entry || "").trim();
+        return value || null;
+      })
+      .filter(Boolean);
   }
 
   if (typeof payload?.urls === "string") {
@@ -145,6 +184,14 @@ async function handleApiRequest(request, response, pathname) {
     return sendJson(response, 200, { traces });
   }
 
+  if (request.method === "GET" && pathname === "/api/fixtures") {
+    const origin = buildFixtureOrigin(request.url, `http://${request.headers.host || `${HOST}:${PORT}`}`);
+    return sendJson(response, 200, {
+      origin,
+      scenarios: getFixtureManifest(origin)
+    });
+  }
+
   if (request.method === "DELETE" && pathname === "/api/traces") {
     await writeStoredTraces([]);
     response.writeHead(204);
@@ -178,7 +225,9 @@ async function handleApiRequest(request, response, pathname) {
       const traces = await traceBatch({
         urls,
         deviceProfile,
-        traceMode
+        traceMode,
+        enableVerificationChecks: payload?.enableVerificationChecks !== false,
+        verificationExpectations: payload?.verificationExpectations || null
       });
       const existingTraces = await readStoredTraces();
       const mergedTraces = [...traces, ...existingTraces].slice(0, 100);
@@ -235,6 +284,45 @@ async function requestListener(request, response) {
 
   if (pathname.startsWith("/api/")) {
     return handleApiRequest(request, response, pathname);
+  }
+
+  if (request.method === "GET" && pathname === "/fixtures") {
+    const origin = buildFixtureOrigin(url.toString(), `http://${request.headers.host || `${HOST}:${PORT}`}`);
+    return sendText(response, 200, renderFixturePage(origin), "text/html; charset=utf-8");
+  }
+
+  if (
+    ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"].includes(request.method) &&
+    (pathname.startsWith("/fixtures/") || pathname.startsWith("/.well-known/"))
+  ) {
+    const origin = buildFixtureOrigin(url.toString(), `http://${request.headers.host || `${HOST}:${PORT}`}`);
+    let bodyText = "";
+    try {
+      bodyText = await readTextBody(request);
+    } catch (error) {
+      return sendError(response, 400, error.message || "Invalid fixture request body.");
+    }
+    const fixtureResponse = getFixtureResponse(url, origin, {
+      method: request.method,
+      headers: request.headers,
+      bodyText
+    });
+    if (!fixtureResponse) {
+      return sendError(response, 404, "Fixture route not found.");
+    }
+    const headers = {
+      ...(fixtureResponse.headers || {})
+    };
+    if (fixtureResponse.setCookies?.length) {
+      headers["Set-Cookie"] = fixtureResponse.setCookies;
+    }
+    return sendText(
+      response,
+      fixtureResponse.statusCode || 200,
+      fixtureResponse.body || "",
+      fixtureResponse.contentType || "text/plain; charset=utf-8",
+      headers
+    );
   }
 
   if (request.method === "GET" && STATIC_FILES[pathname]) {

@@ -709,3 +709,652 @@ test("semantic rules accept caller-provided custom rules for new redirect conven
   assert.ok(custom.signals.includes("Custom partner launch bridge"));
   assert.ok(custom.artifacts.some((artifact) => artifact.includes("partner-launch-bridge")));
 });
+
+test("traceUrl supports POST-started journeys and preserves method semantics across 307 then 303", async () => {
+  await withMockFetch(
+    {
+      "https://trace.test/post-start": async ({ options }) => {
+        assert.equal(options.method, "POST");
+        assert.equal(options.body, "entry=alpha&step=one");
+        return {
+          status: 307,
+          headers: {
+            location: "https://trace.test/post-mid?from=307",
+            "set-cookie": "flow_session=posted123; Path=/; SameSite=Lax"
+          }
+        };
+      },
+      "https://trace.test/post-mid?from=307": async ({ options }) => {
+        assert.equal(options.method, "POST");
+        assert.equal(options.body, "entry=alpha&step=one");
+        assert.match(options.headers.cookie || "", /flow_session=posted123/);
+        return {
+          status: 303,
+          headers: {
+            location: "https://trace.test/post-final?source=303"
+          }
+        };
+      },
+      "https://trace.test/post-final?source=303": async ({ options }) => {
+        assert.equal(options.method, "GET");
+        assert.equal(options.body, undefined);
+        assert.match(options.headers.cookie || "", /flow_session=posted123/);
+        return {
+          status: 200,
+          headers: {
+            "content-type": "text/html; charset=utf-8"
+          },
+          body: "<html><body>POST complete</body></html>"
+        };
+      }
+    },
+    async () => {
+      const trace = await traceUrl(
+        "POST https://trace.test/post-start || entry=alpha&step=one",
+        {
+          deviceProfile: "ios",
+          traceMode: "fetch"
+        }
+      );
+
+      assert.equal(trace.inputRequest.method, "POST");
+      assert.equal(trace.inputRequest.payloadPreview, "entry=alpha&step=one");
+      assert.equal(trace.finalHop.url, "https://trace.test/post-final?source=303");
+      assert.ok(trace.events.some((event) => event.statusCode === 307));
+      assert.ok(trace.events.some((event) => event.statusCode === 303));
+      assert.equal(trace.sessionCookies[0].name, "flow_session");
+    }
+  );
+});
+
+test("traceUrl follows HTTP Refresh response headers as browser continuation clues", async () => {
+  await withMockFetch(
+    {
+      "https://trace.test/refresh-start": async () => ({
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          refresh: "0;url=/refresh-final?from=header"
+        },
+        body: "<html><body>Refresh header start</body></html>"
+      }),
+      "https://trace.test/refresh-final?from=header": async () => ({
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8"
+        },
+        body: "<html><body>Refresh final</body></html>"
+      })
+    },
+    async () => {
+      const trace = await traceUrl("https://trace.test/refresh-start", {
+        deviceProfile: "ios",
+        traceMode: "fetch"
+      });
+
+      assert.equal(trace.finalHop.url, "https://trace.test/refresh-final?from=header");
+      assert.ok(trace.detectedSignals.includes("HTTP refresh header"));
+      assert.ok(trace.events.some((event) => event.mechanism === "HTTP Refresh Header"));
+    }
+  );
+});
+
+test("hybrid traces record iframe evidence without counting iframe routes as hops", async () => {
+  await withMockFetch(
+    {
+      "https://trace.test/iframe-start": async () => ({
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8"
+        },
+        body: '<html><body><iframe src="/iframe-bridge?next=%2Fiframe-final%3Ffrom%3Diframe"></iframe></body></html>'
+      })
+    },
+    async () => {
+      const trace = await traceUrl("https://trace.test/iframe-start", {
+        deviceProfile: "ios",
+        traceMode: "hybrid",
+        browserObserver: async () => ({
+          available: true,
+          used: true,
+          engine: "MockBrowser",
+          startedAt: "2026-04-01T10:00:00.000Z",
+          completedAt: "2026-04-01T10:00:02.000Z",
+          requestedUrl: "https://trace.test/iframe-start",
+          finalUrl: "https://trace.test/iframe-final?from=iframe",
+          finalDetails: {
+            scheme: "https",
+            host: "trace.test",
+            origin: "https://trace.test",
+            pathname: "/iframe-final",
+            search: "?from=iframe",
+            hash: "",
+            queryParams: [{ key: "from", value: "iframe" }]
+          },
+          finalStatusCode: 200,
+          committedUrl: "https://trace.test/iframe-final?from=iframe",
+          committedDetails: {
+            scheme: "https",
+            host: "trace.test",
+            origin: "https://trace.test",
+            pathname: "/iframe-final",
+            search: "?from=iframe",
+            hash: "",
+            queryParams: [{ key: "from", value: "iframe" }]
+          },
+          postLoadNavigationDetected: true,
+          signals: ["Browser-observed iframe navigation", "Browser-observed scripted navigation"],
+          artifacts: ["Browser iframe route: https://trace.test/iframe-bridge?next=%2Fiframe-final%3Ffrom%3Diframe"],
+          sessionCookies: [],
+          navigationError: "",
+          summary: "Browser observer captured an iframe route and a top-window redirect.",
+          events: [
+            {
+              step: 1,
+              kind: "redirect",
+              title: "Iframe navigated or loaded",
+              source: "https://trace.test/iframe-start",
+              target: "https://trace.test/iframe-bridge?next=%2Fiframe-final%3Ffrom%3Diframe",
+              statusCode: "",
+              mechanism: "Browser Iframe Navigation",
+              notes: "A non-top-level frame navigated.",
+              durationMs: 0,
+              evidence: [],
+              request: null,
+              response: {
+                statusCode: "",
+                statusText: "browser-iframe-navigation",
+                headers: {},
+                headerCount: 0,
+                contentType: "",
+                contentLength: null,
+                locationHeader: "",
+                resolvedLocation: "",
+                setCookieHeaders: [],
+                setCookies: [],
+                bodyPreview: "",
+                bodyBytesSampled: 0,
+                bodyPreviewTruncated: false
+              },
+              navigation: {
+                metaRefreshTarget: null,
+                scriptTarget: null,
+                appLinkTargets: [],
+                intentFallbackUrl: null,
+                resolvedTarget: "https://trace.test/iframe-bridge?next=%2Fiframe-final%3Ffrom%3Diframe",
+                targetDetails: {
+                  scheme: "https",
+                  host: "trace.test",
+                  origin: "https://trace.test",
+                  pathname: "/iframe-bridge",
+                  search: "?next=%2Fiframe-final%3Ffrom%3Diframe",
+                  hash: "",
+                  queryParams: [{ key: "next", value: "/iframe-final?from=iframe" }]
+                },
+                targetQueryParams: [{ key: "next", value: "/iframe-final?from=iframe" }]
+              },
+              observedBy: "browser"
+            },
+            {
+              step: 2,
+              kind: "redirect",
+              title: "Script attempted another browser navigation",
+              source: "https://trace.test/iframe-bridge?next=%2Fiframe-final%3Ffrom%3Diframe",
+              target: "https://trace.test/iframe-final?from=iframe",
+              statusCode: "",
+              mechanism: "Window Location Call",
+              notes: "The page invoked window.location.replace after the document loaded.",
+              durationMs: 0,
+              evidence: [],
+              request: null,
+              response: {
+                statusCode: "",
+                statusText: "browser-script",
+                headers: {},
+                headerCount: 0,
+                contentType: "",
+                contentLength: null,
+                locationHeader: "",
+                resolvedLocation: "",
+                setCookieHeaders: [],
+                setCookies: [],
+                bodyPreview: "",
+                bodyBytesSampled: 0,
+                bodyPreviewTruncated: false
+              },
+              navigation: {
+                metaRefreshTarget: null,
+                scriptTarget: null,
+                appLinkTargets: [],
+                intentFallbackUrl: null,
+                resolvedTarget: "https://trace.test/iframe-final?from=iframe",
+                targetDetails: {
+                  scheme: "https",
+                  host: "trace.test",
+                  origin: "https://trace.test",
+                  pathname: "/iframe-final",
+                  search: "?from=iframe",
+                  hash: "",
+                  queryParams: [{ key: "from", value: "iframe" }]
+                },
+                targetQueryParams: [{ key: "from", value: "iframe" }]
+              },
+              observedBy: "browser"
+            },
+            {
+              step: 3,
+              kind: "final",
+              title: "Browser document response observed",
+              source: "https://trace.test/iframe-final?from=iframe",
+              target: "https://trace.test/iframe-final?from=iframe",
+              statusCode: 200,
+              mechanism: "Browser Navigation Response",
+              notes: "The browser received a successful document response (200), which may still continue navigating afterward.",
+              durationMs: 0,
+              evidence: [],
+              request: null,
+              response: {
+                statusCode: 200,
+                statusText: "OK",
+                headers: {},
+                headerCount: 0,
+                contentType: "text/html",
+                contentLength: null,
+                locationHeader: "",
+                resolvedLocation: "",
+                setCookieHeaders: [],
+                setCookies: [],
+                bodyPreview: "",
+                bodyBytesSampled: 0,
+                bodyPreviewTruncated: false
+              },
+              navigation: {
+                metaRefreshTarget: null,
+                scriptTarget: null,
+                appLinkTargets: [],
+                intentFallbackUrl: null,
+                resolvedTarget: "https://trace.test/iframe-final?from=iframe",
+                targetDetails: {
+                  scheme: "https",
+                  host: "trace.test",
+                  origin: "https://trace.test",
+                  pathname: "/iframe-final",
+                  search: "?from=iframe",
+                  hash: "",
+                  queryParams: [{ key: "from", value: "iframe" }]
+                },
+                targetQueryParams: [{ key: "from", value: "iframe" }]
+              },
+              observedBy: "browser"
+            }
+          ]
+        })
+      });
+
+      assert.ok(trace.detectedSignals.includes("Iframe bridge or embedded route"));
+      assert.ok(trace.detectedSignals.includes("Browser-observed iframe navigation"));
+      assert.equal(trace.latestObservedDestination.url, "https://trace.test/iframe-final?from=iframe");
+      assert.ok(!trace.journeyEvents.some((event) => event.mechanism === "Browser Iframe Navigation"));
+    }
+  );
+});
+
+test("traceUrl records universal-link verification files when enabled", async () => {
+  await withMockFetch(
+    {
+      "https://trace.test/verify-entry": async () => ({
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8"
+        },
+        body: "<html><body>Verification entry</body></html>"
+      }),
+      "https://trace.test/.well-known/apple-app-site-association": async () => ({
+        status: 200,
+        headers: {
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({
+          applinks: {
+            apps: [],
+            details: [{ appID: "ABCDE12345.com.example.app", paths: ["/verify-entry"] }]
+          }
+        })
+      }),
+      "https://trace.test/.well-known/assetlinks.json": async () => ({
+        status: 200,
+        headers: {
+          "content-type": "application/json"
+        },
+        body: JSON.stringify([
+          {
+            relation: ["delegate_permission/common.handle_all_urls"],
+            target: { namespace: "android_app", package_name: "com.example.app" }
+          }
+        ])
+      })
+    },
+    async () => {
+      const trace = await traceUrl("https://trace.test/verify-entry", {
+        deviceProfile: "ios",
+        traceMode: "fetch",
+        enableVerificationChecks: true
+      });
+
+      assert.equal(trace.linkVerification.length, 2);
+      assert.ok(
+        trace.linkVerification.some((check) => check.signal === "Apple universal link file detected")
+      );
+      assert.ok(
+        trace.linkVerification.some((check) => check.signal === "Android app link file detected")
+      );
+      assert.ok(trace.detectedSignals.includes("Apple universal link file detected"));
+      assert.ok(trace.detectedSignals.includes("Android app link file detected"));
+    }
+  );
+});
+
+test("traceUrl can match verification files against expected app identifiers", async () => {
+  await withMockFetch(
+    {
+      "https://trace.test/verify-match": async () => ({
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8"
+        },
+        body: "<html><body>Verification entry</body></html>"
+      }),
+      "https://trace.test/.well-known/apple-app-site-association": async () => ({
+        status: 200,
+        headers: {
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({
+          applinks: {
+            apps: [],
+            details: [{ appID: "ABCDE12345.com.example.iosapp", paths: ["/verify-match"] }]
+          }
+        })
+      }),
+      "https://trace.test/.well-known/assetlinks.json": async () => ({
+        status: 200,
+        headers: {
+          "content-type": "application/json"
+        },
+        body: JSON.stringify([
+          {
+            relation: ["delegate_permission/common.handle_all_urls"],
+            target: { namespace: "android_app", package_name: "com.example.androidapp" }
+          }
+        ])
+      })
+    },
+    async () => {
+      const trace = await traceUrl("https://trace.test/verify-match", {
+        deviceProfile: "ios",
+        traceMode: "fetch",
+        enableVerificationChecks: true,
+        verificationExpectations: {
+          appleAppIds: ["ABCDE12345.com.example.iosapp"],
+          androidPackages: ["com.example.androidapp"]
+        }
+      });
+
+      assert.ok(
+        trace.linkVerification.some(
+          (check) =>
+            check.kind === "apple" &&
+            check.matchState === "matched" &&
+            check.matchedIdentifiers.includes("ABCDE12345.com.example.iosapp")
+        )
+      );
+      assert.ok(
+        trace.linkVerification.some(
+          (check) =>
+            check.kind === "android" &&
+            check.matchState === "matched" &&
+            check.matchedIdentifiers.includes("com.example.androidapp")
+        )
+      );
+    }
+  );
+});
+
+test("traceUrl detects service-worker and postMessage bridge clues from a 200 page", async () => {
+  await withMockFetch(
+    {
+      "https://trace.test/bridge-clues": async () => ({
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8"
+        },
+        body: `
+          <html>
+            <body>
+              <script>
+                navigator.serviceWorker.register('/sw.js');
+                window.addEventListener('message', () => {});
+                window.postMessage({ type: 'launch' }, '*');
+              </script>
+            </body>
+          </html>
+        `
+      })
+    },
+    async () => {
+      const trace = await traceUrl("https://trace.test/bridge-clues", {
+        deviceProfile: "ios",
+        traceMode: "fetch"
+      });
+
+      assert.ok(trace.detectedSignals.includes("Service worker registration clue"));
+      assert.ok(trace.detectedSignals.includes("Cross-context message bridge clue"));
+      assert.ok(trace.artifacts.some((artifact) => artifact.includes("Service worker script: https://trace.test/sw.js")));
+      assert.ok(
+        trace.events[0].navigation.serviceWorkerScripts.includes("https://trace.test/sw.js")
+      );
+      assert.equal(trace.events[0].navigation.messageBridgeDetected, true);
+    }
+  );
+});
+
+test("hybrid traces keep message-bridge and service-worker clues out of hop events", async () => {
+  await withMockFetch(
+    {
+      "https://trace.test/bridge-start": async () => ({
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8"
+        },
+        body: "<html><body>Bridge start</body></html>"
+      })
+    },
+    async () => {
+      const trace = await traceUrl("https://trace.test/bridge-start", {
+        deviceProfile: "ios",
+        traceMode: "hybrid",
+        browserObserver: async () => ({
+          available: true,
+          used: true,
+          engine: "MockBrowser",
+          startedAt: "2026-04-02T09:00:00.000Z",
+          completedAt: "2026-04-02T09:00:02.000Z",
+          requestedUrl: "https://trace.test/bridge-start",
+          finalUrl: "https://trace.test/bridge-final?from=message",
+          finalDetails: {
+            scheme: "https",
+            host: "trace.test",
+            origin: "https://trace.test",
+            pathname: "/bridge-final",
+            search: "?from=message",
+            hash: "",
+            queryParams: [{ key: "from", value: "message" }]
+          },
+          finalStatusCode: 200,
+          committedUrl: "https://trace.test/bridge-final?from=message",
+          committedDetails: {
+            scheme: "https",
+            host: "trace.test",
+            origin: "https://trace.test",
+            pathname: "/bridge-final",
+            search: "?from=message",
+            hash: "",
+            queryParams: [{ key: "from", value: "message" }]
+          },
+          postLoadNavigationDetected: true,
+          signals: ["Browser-observed message bridge", "Browser-observed service worker activity"],
+          artifacts: ["Browser-observed message bridge events: 1", "Browser-observed service worker events: 1"],
+          sessionCookies: [],
+          navigationError: "",
+          summary: "Browser observer captured bridge evidence and then a real navigation.",
+          events: [
+            {
+              step: 1,
+              kind: "signal",
+              title: "Page posted a cross-context message",
+              source: "https://trace.test/bridge-start",
+              target: "https://trace.test/bridge-start",
+              statusCode: "",
+              mechanism: "Browser Message Bridge",
+              notes: "The browser observed window.postMessage after the document loaded.",
+              durationMs: 0,
+              evidence: ["Message preview: {\"type\":\"launch\"}"],
+              request: null,
+              response: {
+                statusCode: "",
+                statusText: "browser-script",
+                headers: {},
+                headerCount: 0,
+                contentType: "",
+                contentLength: null,
+                locationHeader: "",
+                resolvedLocation: "",
+                setCookieHeaders: [],
+                setCookies: [],
+                bodyPreview: "",
+                bodyBytesSampled: 0,
+                bodyPreviewTruncated: false
+              },
+              navigation: {
+                metaRefreshTarget: null,
+                scriptTarget: null,
+                appLinkTargets: [],
+                intentFallbackUrl: null,
+                resolvedTarget: "https://trace.test/bridge-start",
+                targetDetails: {
+                  scheme: "https",
+                  host: "trace.test",
+                  origin: "https://trace.test",
+                  pathname: "/bridge-start",
+                  search: "",
+                  hash: "",
+                  queryParams: []
+                },
+                targetQueryParams: []
+              },
+              observedBy: "browser"
+            },
+            {
+              step: 2,
+              kind: "signal",
+              title: "Page registered a service worker",
+              source: "https://trace.test/bridge-start",
+              target: "https://trace.test/sw.js",
+              statusCode: "",
+              mechanism: "Browser Service Worker",
+              notes: "The browser observed serviceWorker.register after the document loaded.",
+              durationMs: 0,
+              evidence: ["Scope: https://trace.test/"],
+              request: null,
+              response: {
+                statusCode: "",
+                statusText: "browser-script",
+                headers: {},
+                headerCount: 0,
+                contentType: "",
+                contentLength: null,
+                locationHeader: "",
+                resolvedLocation: "",
+                setCookieHeaders: [],
+                setCookies: [],
+                bodyPreview: "",
+                bodyBytesSampled: 0,
+                bodyPreviewTruncated: false
+              },
+              navigation: {
+                metaRefreshTarget: null,
+                scriptTarget: null,
+                appLinkTargets: [],
+                intentFallbackUrl: null,
+                resolvedTarget: "https://trace.test/sw.js",
+                targetDetails: {
+                  scheme: "https",
+                  host: "trace.test",
+                  origin: "https://trace.test",
+                  pathname: "/sw.js",
+                  search: "",
+                  hash: "",
+                  queryParams: []
+                },
+                targetQueryParams: []
+              },
+              observedBy: "browser"
+            },
+            {
+              step: 3,
+              kind: "redirect",
+              title: "Script attempted another browser navigation",
+              source: "https://trace.test/bridge-start",
+              target: "https://trace.test/bridge-final?from=message",
+              statusCode: "",
+              mechanism: "Window Location Call",
+              notes: "The page invoked window.location.assign after the document loaded.",
+              durationMs: 0,
+              evidence: [],
+              request: null,
+              response: {
+                statusCode: "",
+                statusText: "browser-script",
+                headers: {},
+                headerCount: 0,
+                contentType: "",
+                contentLength: null,
+                locationHeader: "",
+                resolvedLocation: "",
+                setCookieHeaders: [],
+                setCookies: [],
+                bodyPreview: "",
+                bodyBytesSampled: 0,
+                bodyPreviewTruncated: false
+              },
+              navigation: {
+                metaRefreshTarget: null,
+                scriptTarget: null,
+                appLinkTargets: [],
+                intentFallbackUrl: null,
+                resolvedTarget: "https://trace.test/bridge-final?from=message",
+                targetDetails: {
+                  scheme: "https",
+                  host: "trace.test",
+                  origin: "https://trace.test",
+                  pathname: "/bridge-final",
+                  search: "?from=message",
+                  hash: "",
+                  queryParams: [{ key: "from", value: "message" }]
+                },
+                targetQueryParams: [{ key: "from", value: "message" }]
+              },
+              observedBy: "browser"
+            }
+          ]
+        })
+      });
+
+      assert.ok(trace.detectedSignals.includes("Browser-observed message bridge"));
+      assert.ok(trace.detectedSignals.includes("Browser-observed service worker activity"));
+      assert.ok(!trace.journeyEvents.some((event) => event.mechanism === "Browser Message Bridge"));
+      assert.ok(!trace.journeyEvents.some((event) => event.mechanism === "Browser Service Worker"));
+      assert.ok(trace.journeyEvents.some((event) => event.mechanism === "Window Location Call"));
+    }
+  );
+});

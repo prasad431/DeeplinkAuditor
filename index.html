@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Deep Link Auditor</title>
-    <link rel="stylesheet" href="./styles.css?v=20260401-ui31">
+    <link rel="stylesheet" href="./styles.css?v=20260402-ui32">
   </head>
   <body>
     <a class="skip-link" href="#resultsRegion">Skip to trace results</a>
@@ -16,8 +16,8 @@
             <p class="eyebrow">Deep Link Investigation Workspace</p>
             <h1 class="app-title">Deep Link Auditor</h1>
             <p class="app-subtitle">
-              Investigate redirects, post-load browser continuation, and app-handoff attempts
-              without mixing sessions together.
+              Trace mobile and web deep-link journeys with HTTP, browser, cookie, and
+              verification evidence in one investigation workspace.
             </p>
           </div>
         </div>
@@ -42,11 +42,11 @@
               <p class="eyebrow">Start Here</p>
               <h2 class="viewer-title">Paste URLs and run a trace</h2>
             </div>
-            <span class="pill">One full URL per line</span>
+            <span class="pill">One request descriptor per line</span>
           </div>
           <p class="panel-copy">
-            This is the main action area. Paste the starting URLs you want to test, choose the
-            device context, then run a live trace. Each line becomes a separate trace session.
+            Paste the starting URLs or request descriptors you want to test, choose the execution
+            context, then run a trace. Each line becomes its own investigation session.
           </p>
           <div class="composer-layout">
             <div class="composer-main">
@@ -56,11 +56,12 @@
                 class="text-area"
                 spellcheck="false"
                 aria-describedby="urlInputHelp"
-                placeholder="https://links.your-domain.com/open?target=account"
+                placeholder="https://links.your-domain.com/open?target=account&#10;POST https://links.your-domain.com/open || target=account"
               ></textarea>
               <p id="urlInputHelp" class="field-help">
-                Use one full URL per line. URL shorteners, redirect URLs, campaign links, and
-                mobile deep-link entry points are all valid starting inputs.
+                Use one starting request per line. Plain URLs still work, and you can also paste
+                descriptors like <code>POST https://example.com/open || key=value</code> or a JSON
+                request object on a single line.
               </p>
             </div>
             <article class="composer-controls composer-panel">
@@ -104,7 +105,7 @@
             </article>
             <article class="composer-view composer-panel">
               <div class="composer-panel-head">
-                <h3 class="composer-panel-title">Filter and view options</h3>
+                <h3 class="composer-panel-title">Review and verification</h3>
                 <span class="pill">Visible from the start</span>
               </div>
               <div class="stack">
@@ -144,6 +145,34 @@
                     Technical
                   </button>
                 </div>
+              </div>
+              <div class="stack">
+                <label class="field-label" for="appleAppIdsInput">Expected Apple app IDs</label>
+                <textarea
+                  id="appleAppIdsInput"
+                  class="text-area text-area-compact"
+                  spellcheck="false"
+                  aria-describedby="appleAppIdsHelp"
+                  placeholder="ABCDE12345.com.example.iosapp"
+                ></textarea>
+                <p id="appleAppIdsHelp" class="field-help">
+                  Optional. Enter one expected Apple app ID per line if you want the verification
+                  panel to confirm exact AASA matches instead of only showing file presence.
+                </p>
+              </div>
+              <div class="stack">
+                <label class="field-label" for="androidPackagesInput">Expected Android packages</label>
+                <textarea
+                  id="androidPackagesInput"
+                  class="text-area text-area-compact"
+                  spellcheck="false"
+                  aria-describedby="androidPackagesHelp"
+                  placeholder="com.example.androidapp"
+                ></textarea>
+                <p id="androidPackagesHelp" class="field-help">
+                  Optional. Enter one package name per line to check whether the traced domain
+                  advertises the Android app you expect in <code>assetlinks.json</code>.
+                </p>
               </div>
               <div class="check-row">
                 <label class="check-control">
@@ -238,6 +267,6 @@
       </article>
     </template>
 
-    <script src="./app.js?v=20260401-ui31"></script>
+    <script src="./app.js?v=20260402-ui32"></script>
   </body>
 </html>

@@ -22,6 +22,21 @@ const BROWSER_INSTRUMENTATION = `
     }
   };
 
+  const previewValue = (value) => {
+    if (value === null || value === undefined) {
+      return "";
+    }
+
+    try {
+      if (typeof value === "string") {
+        return value.slice(0, 240);
+      }
+      return JSON.stringify(value).slice(0, 240);
+    } catch (_error) {
+      return String(value).slice(0, 240);
+    }
+  };
+
   const absoluteUrl = (target) => {
     if (target === null || target === undefined || target === "") {
       return "";
@@ -83,6 +98,13 @@ const BROWSER_INSTRUMENTATION = `
   patchMethod(window, "open", "window.open", (url, target) => ({
     target: absoluteUrl(url),
     detail: target ? String(target) : "window.open"
+  }));
+
+  patchMethod(window, "postMessage", "window.postMessage", (message, targetOrigin) => ({
+    target: String(window.location.href || ""),
+    detail: "window.postMessage",
+    targetOrigin: targetOrigin ? String(targetOrigin) : "",
+    messagePreview: previewValue(message)
   }));
 
   if (window.HTMLFormElement && window.HTMLFormElement.prototype) {
@@ -289,8 +311,68 @@ const BROWSER_INSTRUMENTATION = `
     });
   };
 
+  const patchServiceWorker = () => {
+    if (!navigator.serviceWorker || typeof navigator.serviceWorker !== "object") {
+      return;
+    }
+
+    patchMethod(navigator.serviceWorker, "register", "serviceWorker.register", (scriptUrl, options) => ({
+      target: absoluteUrl(scriptUrl),
+      detail: "serviceWorker.register",
+      scopeUrl: options && options.scope ? absoluteUrl(options.scope) : ""
+    }));
+
+    try {
+      navigator.serviceWorker.addEventListener("message", (event) => {
+        recorder({
+          type: "serviceWorker.message",
+          target: String(window.location.href || ""),
+          detail: "serviceWorker.message",
+          eventOrigin: event && event.origin ? String(event.origin) : "",
+          messagePreview: previewValue(event ? event.data : "")
+        });
+      });
+
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        recorder({
+          type: "serviceWorker.controllerchange",
+          target: String(window.location.href || ""),
+          detail: "serviceWorker.controllerchange"
+        });
+      });
+    } catch (_error) {
+      // Ignore instrumentation issues and let the page continue.
+    }
+
+    try {
+      navigator.serviceWorker.ready
+        .then((registration) => {
+          recorder({
+            type: "serviceWorker.ready",
+            target: String(window.location.href || ""),
+            detail: "serviceWorker.ready",
+            scopeUrl: registration && registration.scope ? absoluteUrl(registration.scope) : ""
+          });
+        })
+        .catch(() => {});
+    } catch (_error) {
+      // Ignore instrumentation issues and let the page continue.
+    }
+  };
+
+  window.addEventListener("message", (event) => {
+    recorder({
+      type: "message.receive",
+      target: String(window.location.href || ""),
+      detail: "message",
+      eventOrigin: event && event.origin ? String(event.origin) : "",
+      messagePreview: previewValue(event ? event.data : "")
+    });
+  }, true);
+
   patchCookieStore();
   patchDocumentCookie();
+  patchServiceWorker();
 })();
 `;
 
@@ -476,22 +558,25 @@ async function observeUrlInBrowser(inputUrl, options = {}) {
     });
 
     page.on("framenavigated", (frame) => {
-      if (frame !== page.mainFrame()) {
-        return;
-      }
-
+      const isMainFrame = frame === page.mainFrame();
       const target = frame.url();
       events.push(
         createBrowserEvent({
           kind: isNonHttpScheme(target) ? "handoff" : "redirect",
-          title: "Browser committed a new page URL",
-          source: safePageUrl(page) || inputUrl,
+          title: isMainFrame ? "Browser committed a new page URL" : "Iframe navigated or loaded",
+          source: isMainFrame
+            ? safePageUrl(page) || inputUrl
+            : safeFrameUrl(frame.parentFrame()) || safePageUrl(page) || inputUrl,
           target,
           statusCode: "",
-          mechanism: "Browser Frame Navigation",
-          notes: "The browser committed a top-level navigation after loading or script execution.",
+          mechanism: isMainFrame ? "Browser Frame Navigation" : "Browser Iframe Navigation",
+          notes: isMainFrame
+            ? "The browser committed a top-level navigation after loading or script execution."
+            : "A non-top-level frame navigated. This can matter if an embedded redirect bridge later influences the top window.",
           request: null,
-          response: createEmptyResponseSnapshot("browser-frame-navigation"),
+          response: createEmptyResponseSnapshot(
+            isMainFrame ? "browser-frame-navigation" : "browser-iframe-navigation"
+          ),
           navigation: buildNavigationSnapshot({
             resolvedTarget: target
           }),
@@ -537,10 +622,7 @@ async function observeUrlInBrowser(inputUrl, options = {}) {
     });
 
     try {
-      await page.goto(inputUrl, {
-        waitUntil: "domcontentloaded",
-        timeout: settings.browserNavigationTimeoutMs
-      });
+      await launchInitialBrowserRequest(page, inputUrl, settings);
     } catch (error) {
       navigationError = error;
     }
@@ -652,6 +734,59 @@ function createUnavailableObservation(reason) {
   };
 }
 
+async function launchInitialBrowserRequest(page, inputUrl, settings) {
+  const initialRequest = normalizeInitialBrowserRequest(inputUrl, settings.initialRequest || null);
+
+  if (initialRequest.method === "GET") {
+    await page.goto(inputUrl, {
+      waitUntil: "domcontentloaded",
+      timeout: settings.browserNavigationTimeoutMs
+    });
+    return;
+  }
+
+  if (!canReplayAsBrowserForm(initialRequest)) {
+    throw new Error(
+      "Browser observer can only replay GET requests or form-style POST requests. The fetch tracer still recorded the network flow."
+    );
+  }
+
+  await page.goto("about:blank", {
+    waitUntil: "domcontentloaded",
+    timeout: settings.browserNavigationTimeoutMs
+  });
+
+  const navigationPromise = page.waitForNavigation({
+    waitUntil: "domcontentloaded",
+    timeout: settings.browserNavigationTimeoutMs
+  });
+
+  await page.evaluate((payload) => {
+    const form = document.createElement("form");
+    form.method = payload.method;
+    form.action = payload.url;
+    form.style.display = "none";
+
+    payload.fields.forEach((field) => {
+      const input = document.createElement("input");
+      input.type = "hidden";
+      input.name = field.name;
+      input.value = field.value;
+      form.appendChild(input);
+    });
+
+    document.body.innerHTML = "";
+    document.body.appendChild(form);
+    form.submit();
+  }, {
+    method: initialRequest.method,
+    url: initialRequest.url,
+    fields: initialRequest.fields
+  });
+
+  await navigationPromise;
+}
+
 async function applyProfileToPage(page, requestProfile, profileKey) {
   if (requestProfile.userAgent) {
     await page.setUserAgent(requestProfile.userAgent);
@@ -667,6 +802,50 @@ async function applyProfileToPage(page, requestProfile, profileKey) {
   });
 }
 
+function normalizeInitialBrowserRequest(inputUrl, request) {
+  const method = String(request?.method || "GET").toUpperCase();
+  const headers = normalizeHeaders(request?.headers || {});
+  const body = String(request?.body || request?.payloadPreview || "");
+  const contentType = String(headers["content-type"] || "").toLowerCase();
+  const fields = buildFormFieldsFromPayload(body, contentType);
+
+  return {
+    url: inputUrl,
+    method,
+    headers,
+    payloadPreview: String(request?.payloadPreview || body || ""),
+    body,
+    fields
+  };
+}
+
+function canReplayAsBrowserForm(request) {
+  if (request.method === "GET") {
+    return true;
+  }
+
+  if (request.method !== "POST") {
+    return false;
+  }
+
+  return Array.isArray(request.fields);
+}
+
+function buildFormFieldsFromPayload(payloadPreview, contentType) {
+  if (!payloadPreview) {
+    return [];
+  }
+
+  if (!contentType || contentType.includes("application/x-www-form-urlencoded")) {
+    return [...new URLSearchParams(payloadPreview).entries()].map(([name, value]) => ({
+      name,
+      value
+    }));
+  }
+
+  return null;
+}
+
 function shouldRecordBrowserRequest(request, page) {
   if (!request || typeof request.url !== "function") {
     return false;
@@ -679,6 +858,18 @@ function shouldRecordBrowserRequest(request, page) {
   const resourceType = typeof request.resourceType === "function" ? request.resourceType() : "";
 
   return isMainFrame && (isNavigationRequest || resourceType === "document");
+}
+
+function normalizeHeaders(headers) {
+  if (!headers || typeof headers !== "object") {
+    return {};
+  }
+
+  return Object.fromEntries(
+    Object.entries(headers)
+      .filter(([key, value]) => key && value !== undefined && value !== null)
+      .map(([key, value]) => [String(key).toLowerCase(), String(value)])
+  );
 }
 
 function buildBrowserRequestSnapshot(request, maxPayloadPreviewChars) {
@@ -722,11 +913,14 @@ function normalizeInstrumentedEvent(payload) {
   const parsedCookie = isCookieMutationType(payload.type)
     ? parseCookieMutation(cookieValue, payload.href || target)
     : null;
+  const evidence = buildInstrumentedEvidence(payload);
 
   return createBrowserEvent({
     kind:
       isCookieMutationType(payload.type)
         ? "cookie"
+        : isBridgeOrServiceWorkerType(payload.type)
+          ? "signal"
         : isNonHttpScheme(target)
           ? "handoff"
           : "redirect",
@@ -738,7 +932,10 @@ function normalizeInstrumentedEvent(payload) {
     notes:
       isCookieMutationType(payload.type)
         ? `The page invoked ${detail || payload.type || "cookie mutation"} after the document loaded.`
+        : isBridgeOrServiceWorkerType(payload.type)
+          ? `The browser observed ${detail || payload.type || "cross-context activity"} after the document loaded.`
         : `The page invoked ${detail || payload.type || "browser navigation logic"} after the document loaded.`,
+    evidence,
     request: null,
     response:
       isCookieMutationType(payload.type)
@@ -757,6 +954,14 @@ function normalizeInstrumentedEvent(payload) {
 
 function browserMechanismForInstrumentedType(type) {
   switch (type) {
+    case "window.postMessage":
+    case "message.receive":
+      return "Browser Message Bridge";
+    case "serviceWorker.register":
+    case "serviceWorker.ready":
+    case "serviceWorker.message":
+    case "serviceWorker.controllerchange":
+      return "Browser Service Worker";
     case "history.pushState":
     case "history.replaceState":
     case "popstate":
@@ -783,6 +988,18 @@ function browserMechanismForInstrumentedType(type) {
 
 function browserTitleForInstrumentedType(type, target) {
   switch (type) {
+    case "window.postMessage":
+      return "Page posted a cross-context message";
+    case "message.receive":
+      return "Page received a cross-context message";
+    case "serviceWorker.register":
+      return "Page registered a service worker";
+    case "serviceWorker.ready":
+      return "Service worker became ready";
+    case "serviceWorker.message":
+      return "Service worker sent a page message";
+    case "serviceWorker.controllerchange":
+      return "Service worker controller changed";
     case "history.pushState":
     case "history.replaceState":
       return "History route change observed";
@@ -823,6 +1040,15 @@ function buildBrowserResponseNote(statusCode, target) {
 function deriveBrowserSignals(events, finalUrl, inputUrl, lastMainDocument) {
   const signals = [];
 
+  if (events.some((event) => event.mechanism === "Browser Iframe Navigation")) {
+    signals.push("Browser-observed iframe navigation");
+  }
+  if (events.some((event) => event.mechanism === "Browser Message Bridge")) {
+    signals.push("Browser-observed message bridge");
+  }
+  if (events.some((event) => event.mechanism === "Browser Service Worker")) {
+    signals.push("Browser-observed service worker activity");
+  }
   if (events.some((event) => event.mechanism === "History API Navigation")) {
     signals.push("Browser-observed client navigation");
   }
@@ -880,6 +1106,14 @@ function deriveBrowserArtifacts(events, finalUrl, committedUrl, cookies, capabil
   if (cookieDeleteCount) {
     artifacts.push(`Browser-observed cookie deletions: ${cookieDeleteCount}`);
   }
+  const messageCount = events.filter((event) => event.mechanism === "Browser Message Bridge").length;
+  if (messageCount) {
+    artifacts.push(`Browser-observed message bridge events: ${messageCount}`);
+  }
+  const serviceWorkerCount = events.filter((event) => event.mechanism === "Browser Service Worker").length;
+  if (serviceWorkerCount) {
+    artifacts.push(`Browser-observed service worker events: ${serviceWorkerCount}`);
+  }
   if (events.length) {
     artifacts.push(`Browser events captured: ${events.length}`);
   }
@@ -922,6 +1156,18 @@ function buildBrowserSummary(events, finalUrl, committedUrl, lastMainDocument, n
   if (cookieDeleteCount) {
     parts.push(
       `${cookieDeleteCount} client-side cookie deletion${cookieDeleteCount === 1 ? "" : "s"} happened after the document loaded.`
+    );
+  }
+  const messageCount = events.filter((event) => event.mechanism === "Browser Message Bridge").length;
+  if (messageCount) {
+    parts.push(
+      `${messageCount} postMessage or cross-context message event${messageCount === 1 ? "" : "s"} was observed.`
+    );
+  }
+  const serviceWorkerCount = events.filter((event) => event.mechanism === "Browser Service Worker").length;
+  if (serviceWorkerCount) {
+    parts.push(
+      `${serviceWorkerCount} service-worker activity signal${serviceWorkerCount === 1 ? "" : "s"} was observed.`
     );
   }
   if (finalUrl) {
@@ -1015,6 +1261,7 @@ function createBrowserEvent({
   statusCode,
   mechanism,
   notes,
+  evidence = [],
   request,
   response,
   navigation,
@@ -1030,12 +1277,40 @@ function createBrowserEvent({
     mechanism,
     notes,
     durationMs: 0,
-    evidence: [],
+    evidence,
     request,
     response,
     navigation,
     observedBy
   };
+}
+
+function isBridgeOrServiceWorkerType(type) {
+  return [
+    "window.postMessage",
+    "message.receive",
+    "serviceWorker.register",
+    "serviceWorker.ready",
+    "serviceWorker.message",
+    "serviceWorker.controllerchange"
+  ].includes(type);
+}
+
+function buildInstrumentedEvidence(payload) {
+  const evidence = [];
+  if (payload?.targetOrigin) {
+    evidence.push(`Target origin: ${payload.targetOrigin}`);
+  }
+  if (payload?.eventOrigin) {
+    evidence.push(`Event origin: ${payload.eventOrigin}`);
+  }
+  if (payload?.scopeUrl) {
+    evidence.push(`Scope: ${payload.scopeUrl}`);
+  }
+  if (payload?.messagePreview) {
+    evidence.push(`Message preview: ${payload.messagePreview}`);
+  }
+  return evidence;
 }
 
 function createEmptyResponseSnapshot(statusText = "") {
@@ -1297,6 +1572,14 @@ function safeUrlHost(value) {
 function safePageUrl(page) {
   try {
     return page.url();
+  } catch (_error) {
+    return "";
+  }
+}
+
+function safeFrameUrl(frame) {
+  try {
+    return frame ? frame.url() : "";
   } catch (_error) {
     return "";
   }
