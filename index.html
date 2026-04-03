@@ -4,49 +4,54 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Deep Link Auditor</title>
-    <link rel="stylesheet" href="./styles.css?v=20260402-ui32">
+    <link rel="stylesheet" href="./styles.css?v=20260402-ui35e">
   </head>
-  <body>
+  <body class="theme-enterprise">
     <a class="skip-link" href="#resultsRegion">Skip to trace results</a>
-    <div class="shell">
-      <header class="app-header">
+    <div class="shell shell-enterprise">
+      <header class="app-header app-header-enterprise">
         <div class="brand-block">
           <div class="brand-mark">DL</div>
           <div class="brand-copy">
-            <p class="eyebrow">Deep Link Investigation Workspace</p>
+            <p class="eyebrow">Deep Link Console</p>
             <h1 class="app-title">Deep Link Auditor</h1>
             <p class="app-subtitle">
-              Trace mobile and web deep-link journeys with HTTP, browser, cookie, and
-              verification evidence in one investigation workspace.
+              Trace redirects, browser continuation, cookies, and verification in one workspace.
             </p>
           </div>
         </div>
-        <div class="app-toolbar">
-          <span id="backendStatus" class="badge" data-tone="warn">Checking backend...</span>
-          <button id="runTraceButtonSecondary" class="button button-secondary" type="button">
-            Run Live Trace
-          </button>
-          <button id="loadSavedTracesButton" class="button button-secondary" type="button">
-            Load Saved Traces
-          </button>
-          <button id="clearSavedTracesButton" class="button button-secondary" type="button">
-            Clear Stored Traces
-          </button>
+        <div class="header-actions">
+          <div class="header-ribbon" aria-label="Workspace highlights">
+            <span class="meta-chip">Hybrid tracing</span>
+            <span class="meta-chip">Verification aware</span>
+            <span class="meta-chip">Export ready</span>
+          </div>
+          <div class="app-toolbar">
+            <span id="backendStatus" class="badge" data-tone="warn">Checking backend...</span>
+            <button id="runTraceButtonSecondary" class="button button-primary" type="button">
+              Run Live Trace
+            </button>
+            <button id="loadSavedTracesButton" class="button button-secondary" type="button">
+              Load Saved Traces
+            </button>
+            <button id="clearSavedTracesButton" class="button button-secondary" type="button">
+              Clear Stored Traces
+            </button>
+          </div>
         </div>
       </header>
 
-      <main class="app-layout app-layout-workbench" aria-label="Deep link tracing workspace">
-        <section class="trace-composer panel" id="controlsRegion" aria-label="Trace controls">
+      <main class="app-layout app-layout-workbench app-layout-enterprise" aria-label="Deep link tracing workspace">
+        <section class="trace-composer panel panel-command" id="controlsRegion" aria-label="Trace controls">
           <div class="trace-composer-head">
             <div>
-              <p class="eyebrow">Start Here</p>
-              <h2 class="viewer-title">Paste URLs and run a trace</h2>
+              <p class="eyebrow">Command Center</p>
+              <h2 class="viewer-title">Run a trace</h2>
             </div>
             <span class="pill">One request descriptor per line</span>
           </div>
           <p class="panel-copy">
-            Paste the starting URLs or request descriptors you want to test, choose the execution
-            context, then run a trace. Each line becomes its own investigation session.
+            Paste the starting URLs, choose the profile, and review the sessions below.
           </p>
           <div class="composer-layout">
             <div class="composer-main">
@@ -59,14 +64,12 @@
                 placeholder="https://links.your-domain.com/open?target=account&#10;POST https://links.your-domain.com/open || target=account"
               ></textarea>
               <p id="urlInputHelp" class="field-help">
-                Use one starting request per line. Plain URLs still work, and you can also paste
-                descriptors like <code>POST https://example.com/open || key=value</code> or a JSON
-                request object on a single line.
+                One request per line. Plain URLs, POST descriptors, and single-line JSON all work.
               </p>
             </div>
             <article class="composer-controls composer-panel">
               <div class="composer-panel-head">
-                <h3 class="composer-panel-title">Trace setup</h3>
+                <h3 class="composer-panel-title">Execution</h3>
                 <span class="pill">Required</span>
               </div>
               <div class="stack">
@@ -77,7 +80,7 @@
                   <option value="desktop">Desktop Chrome</option>
                 </select>
                 <p id="deviceProfileHelp" class="field-help">
-                  Match the browser or device context to the customer journey you want to test.
+                  Match the customer device context.
                 </p>
               </div>
               <div class="stack">
@@ -87,8 +90,7 @@
                   <option value="fetch">Fetch only</option>
                 </select>
                 <p id="traceModeHelp" class="field-help">
-                  Use Hybrid when a page may keep navigating after a successful <code>200</code> or
-                  <code>201</code> response.
+                  Use Hybrid when the page may keep moving after <code>200</code> or <code>201</code>.
                 </p>
               </div>
               <div class="composer-actions">
@@ -98,15 +100,15 @@
                 <p id="traceMessage" class="status-line" aria-live="polite"></p>
               </div>
               <div class="composer-hints">
-                <span class="pill">Step 1: Paste URLs</span>
-                <span class="pill">Step 2: Choose device and engine</span>
-                <span class="pill">Step 3: Run and review sessions below</span>
+                <span class="pill">Paste</span>
+                <span class="pill">Choose profile</span>
+                <span class="pill">Run</span>
               </div>
             </article>
             <article class="composer-view composer-panel">
               <div class="composer-panel-head">
-                <h3 class="composer-panel-title">Review and verification</h3>
-                <span class="pill">Visible from the start</span>
+                <h3 class="composer-panel-title">Filters and verification</h3>
+                <span class="pill">Always available</span>
               </div>
               <div class="stack">
                 <label class="field-label" for="searchInput">Search loaded sessions</label>
@@ -118,7 +120,7 @@
                   placeholder="Search by URL, host, app, status, or notes"
                 >
                 <p id="searchHelp" class="field-help">
-                  Use search and filters after traces load. They narrow what is shown without changing stored data.
+                  Filter the loaded sessions without changing stored data.
                 </p>
               </div>
               <div class="stack">
@@ -156,8 +158,7 @@
                   placeholder="ABCDE12345.com.example.iosapp"
                 ></textarea>
                 <p id="appleAppIdsHelp" class="field-help">
-                  Optional. Enter one expected Apple app ID per line if you want the verification
-                  panel to confirm exact AASA matches instead of only showing file presence.
+                  Optional. One Apple app ID per line.
                 </p>
               </div>
               <div class="stack">
@@ -170,8 +171,7 @@
                   placeholder="com.example.androidapp"
                 ></textarea>
                 <p id="androidPackagesHelp" class="field-help">
-                  Optional. Enter one package name per line to check whether the traced domain
-                  advertises the Android app you expect in <code>assetlinks.json</code>.
+                  Optional. One package name per line.
                 </p>
               </div>
               <div class="check-row">
@@ -193,21 +193,20 @@
           <section class="panel viewer-overview">
             <div class="panel-title-row">
               <div>
-                <p class="eyebrow">Results summary</p>
-                <h2 class="viewer-title">Review results at a glance</h2>
+                <p class="eyebrow">Overview</p>
+                <h2 class="viewer-title">Sessions and signals</h2>
               </div>
               <span class="pill">Independent trace sessions</span>
             </div>
             <p class="panel-copy">
-              Start with the summary cards below, then choose a trace session. The selected journey
-              opens in the detail pane with guided tabs.
+              Review the result set, then open a session.
             </p>
             <div id="metricsGrid" class="metrics-grid" aria-live="polite"></div>
           </section>
 
           <article class="panel panel-list">
             <div class="panel-title-row">
-              <h2>Trace Sessions</h2>
+              <h2>Session queue</h2>
               <span id="traceCount" class="pill">0 loaded</span>
             </div>
             <div id="traceList" class="trace-list" aria-live="polite"></div>
@@ -217,32 +216,31 @@
           <section class="detail-column" id="resultsRegion" tabindex="-1" aria-label="Selected trace details">
           <section class="panel panel-details">
             <div id="emptyState" class="empty-state">
-              <span class="pill">Journey viewer</span>
-              <h2>Run a trace, then select a session</h2>
+              <span class="pill">Investigation stage</span>
+              <h2>Select a session</h2>
               <p>
-                The detail pane will show the selected session here. Start with Summary, then move
-                to Timeline, Browser behavior, or Technical evidence as needed.
+                The selected session opens here with summary, timeline, browser, and evidence views.
               </p>
               <ol class="step-list empty-state-steps">
                 <li class="step-item">
                   <span class="step-number" aria-hidden="true">1</span>
                   <div>
-                    <strong>Paste URLs in the Trace Input panel</strong>
-                    <p class="panel-copy">Use one starting URL per line so each journey is traced separately.</p>
+                    <strong>Paste the starting URLs</strong>
+                    <p class="panel-copy">Use one line per journey.</p>
                   </div>
                 </li>
                 <li class="step-item">
                   <span class="step-number" aria-hidden="true">2</span>
                   <div>
-                    <strong>Run the live trace</strong>
-                    <p class="panel-copy">The middle column will fill with session cards and summary metrics.</p>
+                    <strong>Run the trace</strong>
+                    <p class="panel-copy">Sessions load into the rail automatically.</p>
                   </div>
                 </li>
                 <li class="step-item">
                   <span class="step-number" aria-hidden="true">3</span>
                   <div>
-                    <strong>Select a session to open the guided results</strong>
-                    <p class="panel-copy">Use Summary first, then Timeline for hops, then Browser behavior for post-load continuation.</p>
+                    <strong>Open a session</strong>
+                    <p class="panel-copy">Move through Summary, Timeline, Browser, and Evidence.</p>
                   </div>
                 </li>
               </ol>
@@ -267,6 +265,6 @@
       </article>
     </template>
 
-    <script src="./app.js?v=20260402-ui32"></script>
+    <script src="./app.js?v=20260402-ui35e"></script>
   </body>
 </html>
