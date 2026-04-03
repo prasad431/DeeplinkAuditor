@@ -237,6 +237,63 @@ function describeUrl(urlString) {
   }
 }
 
+function truncateMiddle(value, maxLength = 56) {
+  const text = String(value || "");
+  if (!text || text.length <= maxLength) {
+    return text;
+  }
+
+  const lead = Math.max(16, Math.floor((maxLength - 1) / 2));
+  const tail = Math.max(10, maxLength - lead - 1);
+  return `${text.slice(0, lead)}\u2026${text.slice(-tail)}`;
+}
+
+function compactPathname(pathname, maxSegments = 2) {
+  const normalized = String(pathname || "").split("?")[0].split("#")[0];
+  if (!normalized || normalized === "/") {
+    return "";
+  }
+
+  const segments = normalized.split("/").filter(Boolean);
+  if (!segments.length) {
+    return "";
+  }
+
+  const visibleSegments = segments.slice(-Math.max(1, maxSegments));
+  const prefix = segments.length > visibleSegments.length ? "\u2026/" : "/";
+  return `${prefix}${visibleSegments.join("/")}`;
+}
+
+function buildDisplayTraceTitle(trace) {
+  const details = trace?.inputDetails || describeUrl(trace?.inputUrl || "");
+  const host = details?.host || trace?.inputHost || "";
+  const pathname = compactPathname(details?.pathname);
+  const labelFallback = String(trace?.label || trace?.inputUrl || "Untitled trace");
+  const rawTitle = `${host}${pathname}`.trim() || labelFallback;
+  const sanitizedTitle = rawTitle.replace(/[?#].*$/, "");
+  return truncateMiddle(sanitizedTitle, 40);
+}
+
+function buildDisplayTraceSubtitle(trace) {
+  const details = trace?.inputDetails || describeUrl(trace?.inputUrl || "");
+  const parts = [];
+
+  if (details?.scheme) {
+    parts.push(details.scheme.toUpperCase());
+  }
+
+  const queryCount = Number(details?.queryParams?.length || 0);
+  if (queryCount > 0) {
+    parts.push(`${queryCount} ${queryCount === 1 ? "parameter" : "parameters"}`);
+  }
+
+  if (trace?.execution?.usedMode) {
+    parts.push(`${String(trace.execution.usedMode)} mode`);
+  }
+
+  return parts.join(" • ");
+}
+
 function isSuccessfulDocumentStatus(statusCode) {
   const value = Number(statusCode);
   return Number.isFinite(value) && value >= 200 && value < 300;
@@ -1053,7 +1110,7 @@ function renderMetrics(traces) {
     card.innerHTML = `
       <span class="metric-label">Workspace state</span>
       <strong class="metric-value">Ready</strong>
-      <div class="metric-caption">Use the left rail to paste starting URLs, choose the device and trace engine, then run a live trace.</div>
+      <div class="metric-caption">Paste URLs, choose the profile, and run a trace.</div>
     `;
     els.metricsGrid.append(card);
     return;
@@ -1063,27 +1120,27 @@ function renderMetrics(traces) {
     {
       label: "Trace sessions",
       value: traces.length,
-      caption: "Each pasted line becomes its own independent trace"
+      caption: "Independent sessions"
     },
     {
       label: "Browser continuation",
       value: traces.filter((trace) => trace.browserEventCount > 0).length,
-      caption: "Sessions where the browser kept moving after the initial load"
+      caption: "Browser kept moving"
     },
     {
       label: "App handoff clues",
       value: traces.filter((trace) => trace.handoffCount > 0).length,
-      caption: "Sessions that hinted at app, store, intent, or custom-scheme launches"
+      caption: "App, store, or intent clues"
     },
     {
       label: "Needs attention",
       value: traces.filter((trace) => trace.hasIssue).length,
-      caption: "Sessions with blockers, friction, or extra continuation risk"
+      caption: "Blockers or friction"
     },
     {
       label: "Observed hosts",
       value: traces.reduce((sum, trace) => sum + (trace.aggregate?.uniqueHostCount || 0), 0),
-      caption: "Distinct services seen across the current result set"
+      caption: "Distinct services"
     }
   ];
 
@@ -1126,7 +1183,7 @@ function renderTraceList(traces) {
     severity.textContent = trace.verdict?.label || "Unclassified";
     severity.className = "badge trace-severity";
     severity.dataset.tone = trace.verdict?.tone || "info";
-    fragment.querySelector(".trace-title").textContent = trace.label || "Untitled trace";
+    fragment.querySelector(".trace-title").textContent = buildDisplayTraceTitle(trace);
     traceUrl.innerHTML = trace.inputUrl
       ? renderStandaloneLink(trace.inputUrl, "ui-link-mono ui-link-inline")
       : escapeHtml("No URL provided");
@@ -1206,11 +1263,13 @@ function renderDetails(visibleTraces) {
   els.detailView.classList.remove("is-hidden");
 
   const summaryText = buildUiSummary(selectedTrace, state.mode);
+  const displayTitle = buildDisplayTraceTitle(selectedTrace);
+  const displaySubtitle = buildDisplayTraceSubtitle(selectedTrace);
 
   const modeNote =
     state.mode === "technical"
-      ? "Technical view exposes per-hop headers, cookies, query parameters, payload previews, and inferred client-side navigation clues."
-      : "Simple view explains what likely happened to the user without requiring HTTP knowledge.";
+      ? "Technical view keeps all request, cookie, and evidence detail visible."
+      : "Simple view keeps the journey easy to scan.";
 
   const signals = selectedTrace.detectedSignals?.length
     ? selectedTrace.detectedSignals
@@ -1227,7 +1286,7 @@ function renderDetails(visibleTraces) {
   }
 
   els.detailView.innerHTML = `
-    <article class="detail-header">
+    <article class="detail-header detail-header-enterprise">
       <div class="detail-topbar">
         ${renderBadge(selectedTrace.verdict?.label || "Unclassified", selectedTrace.verdict?.tone || "info")}
         <span class="pill">${escapeHtml(selectedTrace.platform || "Unknown profile")}</span>
@@ -1235,20 +1294,41 @@ function renderDetails(visibleTraces) {
         <span class="pill">Engine: ${escapeHtml(selectedTrace.execution?.usedMode || "fetch")}</span>
         <span class="pill">Independent trace session</span>
       </div>
-      <div class="detail-header-row">
-        <div>
-          <h2 class="detail-title">${escapeHtml(selectedTrace.label || "Untitled trace")}</h2>
-          <div class="detail-url">${renderStandaloneLink(selectedTrace.inputUrl || "", "ui-link-mono ui-link-inline")}</div>
+      <div class="detail-header-grid">
+        <div class="detail-header-main">
+          <div class="detail-header-row">
+            <div>
+              <h2 class="detail-title">${escapeHtml(displayTitle)}</h2>
+              ${
+                displaySubtitle
+                  ? `<div class="detail-title-support">${escapeHtml(displaySubtitle)}</div>`
+                  : ""
+              }
+              <div class="detail-url">${renderStandaloneLink(selectedTrace.inputUrl || "", "ui-link-mono ui-link-inline")}</div>
+            </div>
+          </div>
+          <p class="summary-copy">${linkifyText(summaryText || "")}</p>
         </div>
+        <aside class="detail-insight-grid" aria-label="Selected trace highlights">
+          ${renderInsightCard("Journey hops", String(selectedTrace.hopCount || selectedTrace.totalSteps || 0))}
+          ${renderInsightCard("Observed hosts", String(selectedTrace.aggregate?.uniqueHostCount || 0))}
+          ${renderInsightCard("Cookie updates", String(selectedTrace.aggregate?.totalSetCookies || 0))}
+          ${renderInsightCard("Browser events", String(selectedTrace.browserEventCount || 0))}
+        </aside>
       </div>
-      <p class="summary-copy">${linkifyText(summaryText || "")}</p>
       <div class="summary-bar">
         <span class="pill">Mode: ${state.mode === "technical" ? "Technical" : "Simple"}</span>
         <span class="pill">Started: ${formatTimestamp(selectedTrace.startedAt)}</span>
         <span class="pill">Completed: ${formatTimestamp(selectedTrace.completedAt)}</span>
+        <span class="pill">Latest status: ${escapeHtml(String(selectedTrace.latestObservedDestination?.statusCode || selectedTrace.finalHop?.statusCode || "n/a"))}</span>
       </div>
-      ${renderExportStrip(selectedTrace)}
-      <p class="detail-helper">${escapeHtml(modeNote)}</p>
+      <div class="detail-header-lower">
+        ${renderExportStrip(selectedTrace)}
+        <div class="detail-guidance">
+          <span class="section-title">Operator note</span>
+          <p class="detail-helper">${escapeHtml(modeNote)}</p>
+        </div>
+      </div>
       ${renderJourneyCoverageNotice(selectedTrace)}
     </article>
 
@@ -1278,12 +1358,12 @@ function getDetailSections() {
     {
       id: "overview",
       label: "Summary",
-      description: "Start here for the outcome, coverage, and the most important destinations."
+      description: "Outcome, coverage, and key destinations."
     },
     {
       id: "journey",
       label: "Timeline",
-      description: "Follow the ordered path from the starting URL to the latest observed destination."
+      description: "Visited destinations in order."
     }
   ];
 
@@ -1291,7 +1371,7 @@ function getDetailSections() {
     sections.push({
       id: "technical",
       label: "Headers and cookies",
-      description: "Inspect headers, cookies, URL parameters, and request-profile evidence."
+      description: "Headers, cookies, parameters, and request evidence."
     });
   }
 
@@ -1299,12 +1379,12 @@ function getDetailSections() {
     {
       id: "browser",
       label: "Browser behavior",
-      description: "Review post-load browser continuation, committed URL, and observer output."
+      description: "Post-load browser continuation and observer output."
     },
     {
       id: "artifacts",
       label: "Signals and notes",
-      description: "Review extracted clues, notes, and captured trace artifacts."
+      description: "Signals, notes, and artifacts."
     }
   );
 
@@ -1312,7 +1392,7 @@ function getDetailSections() {
     sections.push({
       id: "raw",
       label: "Raw JSON",
-      description: "The full stored trace payload for debugging and export review."
+      description: "Full stored trace payload."
     });
   }
 
@@ -1331,8 +1411,8 @@ function renderDetailNavigation(sections) {
           ${escapeHtml(activeSection.description)}
           ${escapeHtml(
             state.mode === "technical"
-              ? " Recommended order: Summary, Timeline, Browser behavior, then Headers and cookies."
-              : " Recommended order: Summary, Timeline, then Browser behavior if the page kept moving after a 200 or 201 response."
+              ? " Suggested order: Summary, Timeline, Browser, then Headers and cookies."
+              : " Suggested order: Summary, Timeline, then Browser if the page kept moving."
           )}
         </p>
       </div>
@@ -1367,9 +1447,7 @@ function renderExportStrip(trace) {
       <div class="export-copy">
         <span class="section-title">Export trace details</span>
         <p class="section-copy">
-          HTML, PDF, and Document exports now include the full captured technical appendix,
-          including headers, cookies, query parameters, payload previews, browser events, and
-          raw trace JSON. PNG and JPEG remain navigational hierarchy exports with key journey metadata.
+          Full reports or hierarchy images.
         </p>
       </div>
       <div class="export-actions">
@@ -1427,8 +1505,7 @@ function renderOverviewSection(trace, signals) {
         <div>
           <h3 class="section-title-strong">Trace summary</h3>
           <p class="section-copy">
-            Start here to understand what happened to the user, what the final visible destination
-            appears to be, and whether the browser kept going after the first successful response.
+            Outcome, destination, and coverage.
           </p>
         </div>
       </div>
@@ -1534,8 +1611,7 @@ function renderJourneySection(trace, renderableJourneyEvents) {
         <div>
           <h3 class="section-title-strong">Journey timeline</h3>
           <p class="section-copy">
-            Follow only the redirect and navigation path in order. Supporting evidence like cookie
-            updates stays in Browser behavior and Headers and cookies so the hop flow stays clean.
+            Redirect and navigation path only. Supporting evidence stays in Browser and Headers and cookies.
           </p>
         </div>
       </div>
@@ -1571,8 +1647,7 @@ function renderTechnicalSection(trace) {
         <div>
           <h3 class="section-title-strong">Headers, cookies, and URL details</h3>
           <p class="section-copy">
-            Review request profile defaults, captured cookies, URL details, and other low-level
-            evidence without mixing it into the main journey narrative.
+            Request profile, headers, cookies, parameters, and low-level evidence.
           </p>
         </div>
       </div>
@@ -1630,7 +1705,7 @@ function renderBrowserSection(trace) {
         <div>
           <h3 class="section-title-strong">Browser behavior after load</h3>
           <p class="section-copy">
-            See what the browser observer captured after the first successful document load.
+            Browser-side continuation after the first document load.
           </p>
         </div>
       </div>
@@ -1652,7 +1727,7 @@ function renderArtifactsSection(signals, artifacts) {
         <div>
           <h3 class="section-title-strong">Signals and notes</h3>
           <p class="section-copy">
-            Review extracted clues and any supplemental notes recorded during tracing.
+            Extracted clues and trace notes.
           </p>
         </div>
       </div>
@@ -1698,7 +1773,7 @@ function renderRawSection(trace) {
         <div>
           <h3 class="section-title-strong">Raw trace JSON</h3>
           <p class="section-copy">
-            This is the full stored trace object for debugging, export checks, or implementation review.
+            Full stored trace object.
           </p>
         </div>
       </div>
@@ -2020,11 +2095,11 @@ function renderBrowserObservation(trace) {
           `
           : cookieActivity.length
             ? `
-              <div class="summary-card">
-                <span>Browser evidence captured</span>
-                <strong>Cookie updates were captured after load, but they are supporting evidence rather than hops in the timeline.</strong>
-              </div>
-            `
+            <div class="summary-card">
+              <span>Browser evidence captured</span>
+              <strong>Cookie updates were captured after load and kept outside the hop timeline.</strong>
+            </div>
+          `
           : `
             <div class="summary-card">
               <span>No browser-side continuation was captured</span>
@@ -2142,6 +2217,15 @@ function renderOverviewCard(title, lines) {
       <ul class="artifact-list inspector-list">
         ${(lines || []).map((line) => `<li>${linkifyText(line)}</li>`).join("")}
       </ul>
+    </article>
+  `;
+}
+
+function renderInsightCard(title, value) {
+  return `
+    <article class="insight-card">
+      <span class="insight-label">${escapeHtml(title)}</span>
+      <strong class="insight-value">${escapeHtml(value)}</strong>
     </article>
   `;
 }

@@ -2,6 +2,13 @@
 
 Use this guide when you want to validate the current branch locally before testing against live URLs.
 
+Related docs:
+- [Setup](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/SETUP.md)
+- [Usage](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/USAGE.md)
+- [Architecture](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/ARCHITECTURE.md)
+- [API](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/API.md)
+- [Enterprise UI](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/UI.md)
+
 All scenarios below assume the local server is running with verification checks enabled, which is
 the default for `/api/trace`. For the fixture pack only, the tracer also allows localhost
 verification probes over `http://127.0.0.1:3000` so you can validate the Apple/Android well-known
