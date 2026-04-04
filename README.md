@@ -62,3 +62,5 @@ npm test
 ## Important limitation
 
 The tracer can prove web-observable navigation and browser-side continuation, but it still cannot prove that a native mobile app actually opened on a physical device. For confirmed device-level app opens, you still need mobile instrumentation or device automation.
+
+Highly proprietary or heavily obfuscated redirect logic can still be observed only on a best-effort basis. Service-worker-driven, worker-only, or deeply obfuscated client-side flows may produce strong evidence and signals without always yielding a complete deterministic hop reconstruction.
