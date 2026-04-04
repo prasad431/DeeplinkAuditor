@@ -1,0 +1,334 @@
+(function registerBulkImport(root, factory) {
+  if (typeof module === "object" && module.exports) {
+    module.exports = factory();
+    return;
+  }
+
+  root.DeeplinkBulkImport = factory();
+})(typeof globalThis !== "undefined" ? globalThis : this, function createBulkImportModule() {
+  const URL_PATTERN =
+    /(?:https?:\/\/|intent:|itms-apps:\/\/|itms-services:\/\/|market:\/\/|android-app:\/\/|[a-z][a-z0-9+.-]*:\/\/)[^\s<>"']+/gi;
+  const REQUEST_DESCRIPTOR_PATTERN =
+    /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+?)(?:\s*\|\|\s*(.+))?$/i;
+
+  function normalizeFileExtension(fileName) {
+    const match = String(fileName || "").toLowerCase().match(/\.([a-z0-9]+)$/);
+    return match ? match[1] : "";
+  }
+
+  function classifyImportKind(fileName, mimeType = "") {
+    const extension = normalizeFileExtension(fileName);
+    const normalizedMime = String(mimeType || "").toLowerCase();
+
+    if (["xlsx"].includes(extension)) {
+      return "xlsx";
+    }
+    if (["xls"].includes(extension)) {
+      return "xls";
+    }
+    if (["csv", "tsv", "txt", "eml", "json", "xml"].includes(extension)) {
+      return "text";
+    }
+    if (["html", "htm"].includes(extension)) {
+      return "html";
+    }
+    if (
+      normalizedMime.includes("spreadsheet") ||
+      normalizedMime.includes("sheet") ||
+      normalizedMime.includes("excel")
+    ) {
+      return extension === "xls" ? "xls" : "xlsx";
+    }
+    if (normalizedMime.includes("html")) {
+      return "html";
+    }
+    return "text";
+  }
+
+  function stripTrailingPunctuation(value) {
+    let text = String(value || "");
+    while (/[),.;!?]$/.test(text)) {
+      text = text.slice(0, -1);
+    }
+    return text;
+  }
+
+  function decodeCommonHtmlEntities(value) {
+    return String(value || "")
+      .replaceAll("&amp;", "&")
+      .replaceAll("&lt;", "<")
+      .replaceAll("&gt;", ">")
+      .replaceAll("&quot;", '"')
+      .replaceAll("&#39;", "'")
+      .replaceAll("&apos;", "'")
+      .replaceAll("&nbsp;", " ");
+  }
+
+  function decodeUtf8(bytes) {
+    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  }
+
+  function decodeLatin1(bytes) {
+    return new TextDecoder("latin1", { fatal: false }).decode(bytes);
+  }
+
+  function looksLikeZip(bytes) {
+    return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+  }
+
+  function extractRequestDescriptors(text, sourceName, sourceKind) {
+    const records = [];
+
+    String(text || "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .forEach((line, index) => {
+        const descriptorMatch = line.match(REQUEST_DESCRIPTOR_PATTERN);
+        if (descriptorMatch) {
+          records.push({
+            request: line,
+            url: descriptorMatch[2],
+            sourceName,
+            sourceKind,
+            lineNumber: index + 1,
+            excerpt: line
+          });
+          return;
+        }
+
+        if (!line.startsWith("{") || !line.endsWith("}")) {
+          return;
+        }
+
+        try {
+          const parsed = JSON.parse(line);
+          if (!parsed || typeof parsed !== "object" || !parsed.url) {
+            return;
+          }
+          const method = String(parsed.method || "GET").toUpperCase();
+          const body = parsed.body ? ` || ${String(parsed.body)}` : "";
+          const request = `${method} ${String(parsed.url).trim()}${body}`;
+          records.push({
+            request,
+            url: String(parsed.url).trim(),
+            sourceName,
+            sourceKind,
+            lineNumber: index + 1,
+            excerpt: line
+          });
+        } catch (_error) {
+          // Ignore malformed JSON lines.
+        }
+      });
+
+    return records;
+  }
+
+  function extractUrlsFromText(text, sourceName, sourceKind) {
+    const normalized = decodeCommonHtmlEntities(String(text || ""));
+    const records = [];
+    URL_PATTERN.lastIndex = 0;
+
+    for (const match of normalized.matchAll(URL_PATTERN)) {
+      const raw = stripTrailingPunctuation(match[0] || "");
+      if (!raw) {
+        continue;
+      }
+
+      const start = Math.max(0, (match.index || 0) - 60);
+      const end = Math.min(normalized.length, (match.index || 0) + raw.length + 60);
+      records.push({
+        request: raw,
+        url: raw,
+        sourceName,
+        sourceKind,
+        lineNumber: null,
+        excerpt: normalized.slice(start, end).replace(/\s+/g, " ").trim()
+      });
+    }
+
+    return records;
+  }
+
+  function aggregateImportRecords(records) {
+    const map = new Map();
+
+    (records || []).forEach((record) => {
+      const request = String(record?.request || "").trim();
+      const url = String(record?.url || "").trim();
+      if (!request || !url) {
+        return;
+      }
+
+      const existing = map.get(request);
+      if (existing) {
+        existing.occurrences += 1;
+        if (record.sourceName && !existing.sources.includes(record.sourceName)) {
+          existing.sources.push(record.sourceName);
+        }
+        if (record.sourceKind && !existing.sourceKinds.includes(record.sourceKind)) {
+          existing.sourceKinds.push(record.sourceKind);
+        }
+        if (record.excerpt && existing.excerpts.length < 3 && !existing.excerpts.includes(record.excerpt)) {
+          existing.excerpts.push(record.excerpt);
+        }
+        return;
+      }
+
+      map.set(request, {
+        id: "",
+        request,
+        url,
+        selected: true,
+        occurrences: 1,
+        sources: record.sourceName ? [record.sourceName] : [],
+        sourceKinds: record.sourceKind ? [record.sourceKind] : [],
+        excerpts: record.excerpt ? [record.excerpt] : []
+      });
+    });
+
+    return [...map.values()].map((candidate, index) => ({
+      ...candidate,
+      id: `import-${index + 1}`
+    }));
+  }
+
+  function readUint16(view, offset) {
+    return view.getUint16(offset, true);
+  }
+
+  function readUint32(view, offset) {
+    return view.getUint32(offset, true);
+  }
+
+  function decodeZipText(bytes, entryName) {
+    if (String(entryName || "").toLowerCase().endsWith(".rels")) {
+      return decodeUtf8(bytes);
+    }
+    return decodeUtf8(bytes);
+  }
+
+  async function defaultInflateRaw(bytes) {
+    if (typeof DecompressionStream !== "function") {
+      throw new Error("Deflate support is not available in this browser.");
+    }
+
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    const arrayBuffer = await new Response(stream).arrayBuffer();
+    return new Uint8Array(arrayBuffer);
+  }
+
+  async function readZipEntries(arrayBuffer, options = {}) {
+    const bytes = new Uint8Array(arrayBuffer);
+    const view = new DataView(arrayBuffer);
+    const inflateRaw = options.inflateRaw || defaultInflateRaw;
+    let eocdOffset = -1;
+
+    for (let offset = bytes.length - 22; offset >= Math.max(0, bytes.length - 65557); offset -= 1) {
+      if (readUint32(view, offset) === 0x06054b50) {
+        eocdOffset = offset;
+        break;
+      }
+    }
+
+    if (eocdOffset < 0) {
+      throw new Error("ZIP directory was not found.");
+    }
+
+    const entryCount = readUint16(view, eocdOffset + 10);
+    const centralDirectoryOffset = readUint32(view, eocdOffset + 16);
+    const entries = [];
+    let offset = centralDirectoryOffset;
+
+    for (let index = 0; index < entryCount; index += 1) {
+      if (readUint32(view, offset) !== 0x02014b50) {
+        throw new Error("ZIP central directory entry was malformed.");
+      }
+
+      const compressionMethod = readUint16(view, offset + 10);
+      const compressedSize = readUint32(view, offset + 20);
+      const fileNameLength = readUint16(view, offset + 28);
+      const extraLength = readUint16(view, offset + 30);
+      const commentLength = readUint16(view, offset + 32);
+      const localHeaderOffset = readUint32(view, offset + 42);
+      const fileNameBytes = bytes.slice(offset + 46, offset + 46 + fileNameLength);
+      const fileName = decodeUtf8(fileNameBytes);
+
+      const localHeaderFileNameLength = readUint16(view, localHeaderOffset + 26);
+      const localHeaderExtraLength = readUint16(view, localHeaderOffset + 28);
+      const dataStart = localHeaderOffset + 30 + localHeaderFileNameLength + localHeaderExtraLength;
+      const compressedBytes = bytes.slice(dataStart, dataStart + compressedSize);
+
+      let contentBytes;
+      if (compressionMethod === 0) {
+        contentBytes = compressedBytes;
+      } else if (compressionMethod === 8) {
+        contentBytes = await inflateRaw(compressedBytes);
+      } else {
+        contentBytes = new Uint8Array();
+      }
+
+      entries.push({
+        name: fileName,
+        text: decodeZipText(contentBytes, fileName)
+      });
+
+      offset += 46 + fileNameLength + extraLength + commentLength;
+    }
+
+    return entries;
+  }
+
+  async function extractCandidatesFromUploadedFile(fileDescriptor, options = {}) {
+    const sourceName = String(fileDescriptor?.name || "Imported file");
+    const sourceKind = classifyImportKind(sourceName, fileDescriptor?.type || "");
+    const bytes = fileDescriptor?.arrayBuffer instanceof ArrayBuffer
+      ? new Uint8Array(fileDescriptor.arrayBuffer)
+      : new Uint8Array();
+
+    let records = [];
+    let descriptorRecords = [];
+    let urlRecords = [];
+
+    if (sourceKind === "xlsx" && looksLikeZip(bytes)) {
+      const entries = await readZipEntries(fileDescriptor.arrayBuffer, options);
+      const text = entries
+        .filter((entry) => /\.(xml|rels|txt)$/i.test(entry.name))
+        .map((entry) => entry.text)
+        .join("\n");
+      descriptorRecords = extractRequestDescriptors(text, sourceName, sourceKind);
+      urlRecords = extractUrlsFromText(text, sourceName, sourceKind);
+    } else if (sourceKind === "html") {
+      const text = fileDescriptor?.text || decodeUtf8(bytes);
+      descriptorRecords = extractRequestDescriptors(text, sourceName, sourceKind);
+      urlRecords = extractUrlsFromText(text, sourceName, sourceKind);
+    } else if (sourceKind === "xls") {
+      const text = fileDescriptor?.text || `${decodeLatin1(bytes)}\n${decodeUtf8(bytes)}`;
+      descriptorRecords = extractRequestDescriptors(text, sourceName, sourceKind);
+      urlRecords = extractUrlsFromText(text, sourceName, sourceKind);
+    } else {
+      const text = fileDescriptor?.text || decodeUtf8(bytes);
+      descriptorRecords = extractRequestDescriptors(text, sourceName, sourceKind);
+      urlRecords = extractUrlsFromText(text, sourceName, sourceKind);
+    }
+
+    const descriptorUrls = new Set(descriptorRecords.map((record) => record.url));
+    records = [
+      ...descriptorRecords,
+      ...urlRecords.filter((record) => !descriptorUrls.has(record.url))
+    ];
+
+    return aggregateImportRecords(records);
+  }
+
+  return {
+    URL_PATTERN,
+    classifyImportKind,
+    aggregateImportRecords,
+    extractRequestDescriptors,
+    extractUrlsFromText,
+    extractCandidatesFromUploadedFile,
+    readZipEntries
+  };
+});

@@ -3,10 +3,11 @@
 ## Main workflow
 
 1. Paste one starting request per line in the top composer.
-2. Choose the device profile.
-3. Choose the trace engine.
-4. Run the trace.
-5. Review the loaded session in `Summary`, `Timeline`, `Headers and cookies`, `Browser behavior`, `Signals and notes`, or `Raw JSON`.
+2. Or import one or more files, review the extracted links, and keep only the items you want to test.
+3. Choose the device profile.
+4. Choose the trace engine.
+5. Run the trace.
+6. Review the loaded session in `Summary`, `Timeline`, `Headers and cookies`, `Browser behavior`, `Signals and notes`, or `Raw JSON`.
 
 ## Accepted input formats
 
@@ -14,6 +15,7 @@ The composer accepts:
 
 - plain URLs
 - one URL per line
+- imported links from `TXT`, `CSV`, `TSV`, `HTML/email templates`, `JSON`, `XML`, `XLSX`, and best-effort `XLS`
 - POST request descriptors such as:
 
 ```text
@@ -21,6 +23,16 @@ POST https://example.com/open || target=account&channel=email
 ```
 
 - single-line JSON request descriptors if your workflow needs structured input
+
+## Bulk import workflow
+
+1. Click `Import files`.
+2. Choose one or many source files.
+3. Review the extracted link list.
+4. Use single or multiple checkbox selection.
+5. Either `Add selected to input` or `Run selected`.
+
+Imported review is best for email templates, spreadsheet exports, and large redirect inventories where users should confirm exactly which links will be traced.
 
 ## Trace modes
 

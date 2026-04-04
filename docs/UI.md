@@ -25,6 +25,7 @@ The header is the command shell for:
 
 The command center is the top control area for:
 - URLs to trace
+- bulk file import and extracted-link review
 - execution settings
 - filters
 - verification expectations
@@ -78,6 +79,7 @@ This prevents the common problem where labels, pills, or nested evidence rows be
 ## Key UI behaviors
 
 - all user entry actions remain visible in the upper workspace
+- imported files are reviewed before they become trace inputs
 - loaded sessions stay separated from detail inspection
 - hop timeline shows destinations, not all evidence events
 - technical evidence stays expandable instead of overwhelming the primary flow

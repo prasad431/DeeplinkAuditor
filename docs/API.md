@@ -10,6 +10,7 @@ Returns:
 - trace modes
 - browser observer capability
 - export formats
+- bulk import capability summary
 
 Example:
 
@@ -51,7 +52,7 @@ Request body:
 
 Notes:
 - `urls` accepts plain URLs, request descriptor strings, or line-split input from the UI
-- maximum batch size is `25`
+- maximum batch size is `100`
 - supported `deviceProfile` values come from `/api/health`
 - supported `traceMode` values are `hybrid` and `fetch`
 
