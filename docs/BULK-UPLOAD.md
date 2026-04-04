@@ -1,0 +1,169 @@
+# Bulk Upload
+
+## What bulk upload does
+
+Bulk upload lets you import one or many files, extract candidate deep links from them, review the extracted requests, and then trace only the items you select.
+
+The workflow is:
+
+1. Click `Import files` in the main UI.
+2. Choose one or many source files.
+3. Review the extracted candidate list.
+4. Keep all, select one, or select many.
+5. Click `Add selected to input` or `Run selected`.
+
+Bulk upload is best for:
+- marketing email exports
+- campaign spreadsheets
+- redirect inventories
+- QA link packs
+- copied message archives
+
+## Supported source files
+
+- `TXT`
+- `CSV`
+- `TSV`
+- `HTML`
+- `EML`
+- `JSON`
+- `XML`
+- `XLSX`
+- best-effort `XLS`
+
+## What the importer looks for
+
+The importer extracts:
+- plain URLs such as `https://example.com/open?target=account`
+- request descriptor lines such as `POST https://example.com/open || channel=email&campaign=spring`
+- single-line JSON request descriptors with a `url` field
+- links embedded inside HTML or email markup
+- links inside multipart `.eml` files after quoted-printable or base64 decoding
+- URLs found inside spreadsheet XML content and relationship targets
+
+The importer then:
+- deduplicates repeated requests
+- keeps source file context
+- lets the reviewer decide which links should actually be traced
+
+## Recommended input formats
+
+### TXT
+
+Best when each line is already a traceable request.
+
+```text
+https://click.example.com/open?target=account
+https://mobile.example.com/app/start?campaign=spring
+POST https://api.example.com/deeplink || channel=email&lead=123
+```
+
+### CSV or TSV
+
+Best when URLs live in a known export column, but the importer can still scan the whole file for links.
+
+```csv
+name,url,notes
+Account CTA,https://click.example.com/open?target=account,Primary email CTA
+Mobile CTA,https://mobile.example.com/app/start?campaign=spring,Mobile fallback
+```
+
+### HTML
+
+Best for exported email templates or landing-page markup.
+
+```html
+<a href="https://click.example.com/open?target=account&amp;campaign=spring">Open account</a>
+<p>Fallback: https://m.example.com/account?channel=email</p>
+```
+
+### EML
+
+Best for real email exports from Gmail, Outlook, or forwarded message archives.
+
+Supported behavior:
+- multipart email bodies
+- quoted-printable text
+- base64 text bodies
+- plain-text and HTML email parts
+
+Example source patterns the importer can decode:
+
+```text
+<https://click.example.com/open?target=3Daccount&campaign=3Dspring>
+```
+
+```html
+<a href=3D"https://m.example.com/account?channel=3Demail&amp;view=3Dfull">Review</a>
+```
+
+### JSON
+
+Best when a system already exports request objects.
+
+Supported shape:
+
+```json
+{"method":"POST","url":"https://example.com/open","body":"channel=email&campaign=spring"}
+```
+
+### XML
+
+Best when link data is exported from another system as attributes or node text.
+
+```xml
+<links>
+  <link target="https://example.com/open?target=account" />
+</links>
+```
+
+### XLSX
+
+Best for campaign inventories, QA sheets, and analyst workbooks.
+
+The importer scans workbook XML and relationship files for URLs. Direct hyperlink cells and visible URL text are the most reliable sources.
+
+### XLS
+
+Legacy `XLS` is supported on a best-effort basis by text scanning. If possible, save as `XLSX` first for better extraction quality.
+
+## How selection works
+
+After import, the review panel shows:
+- each unique extracted request
+- file/source context
+- extraction hints
+- single checkbox selection per candidate
+
+Available actions:
+- `Select all`
+- `Clear selection`
+- `Add selected to input`
+- `Run selected`
+
+This means users can:
+- test only one link from a large email
+- test a handpicked subset from many files
+- review everything before any trace runs
+
+## What is sent to the tracer
+
+Only reviewed and selected requests are sent to `/api/trace`.
+
+The importer itself runs in the browser. It does not upload raw source files to the backend just to parse them.
+
+## Best practices
+
+- Keep one intended request per row or line where possible.
+- Prefer `XLSX` over legacy `XLS`.
+- Prefer real `.eml` exports over copying rendered email text manually.
+- If you need method and body preserved, use request descriptor lines.
+- Review extracted links before tracing, especially for large campaign exports.
+
+## Known limits
+
+- password-protected spreadsheets are not supported
+- binary attachments inside `.eml` files are ignored
+- native Outlook `.msg` files are not supported
+- image-only content cannot be parsed for links
+- heavily obfuscated or encrypted payloads can be extracted as URLs but may still require tracing to understand the real target

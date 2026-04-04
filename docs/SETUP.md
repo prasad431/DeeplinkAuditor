@@ -91,6 +91,9 @@ Supported import sources:
 - `XLSX`
 - best-effort `XLS`
 
+For recommended file layouts, request descriptor examples, and review/selection behavior, see:
+- [Bulk Upload Guide](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/BULK-UPLOAD.md)
+
 ## Recommended verification
 
 After startup:

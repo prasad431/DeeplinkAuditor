@@ -55,6 +55,10 @@ Notes:
 - maximum batch size is `100`
 - supported `deviceProfile` values come from `/api/health`
 - supported `traceMode` values are `hybrid` and `fetch`
+- browser-side bulk upload review produces these same `urls` values before they are posted to `/api/trace`
+
+If you need the accepted bulk-upload source formats and examples, see:
+- [Bulk Upload Guide](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/BULK-UPLOAD.md)
 
 Example:
 

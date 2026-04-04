@@ -52,6 +52,7 @@ npm test
 - [Setup](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/SETUP.md)
 - [Tech Stack](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/TECH-STACK.md)
 - [Usage](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/USAGE.md)
+- [Bulk Upload](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/BULK-UPLOAD.md)
 - [Architecture](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/ARCHITECTURE.md)
 - [API](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/API.md)
 - [Enterprise UI](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/UI.md)

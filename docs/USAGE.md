@@ -35,6 +35,9 @@ POST https://example.com/open || target=account&channel=email
 
 Imported review is best for email templates, spreadsheet exports, and large redirect inventories where users should confirm exactly which links will be traced.
 
+For full bulk-upload input examples and file-format guidance, see:
+- [Bulk Upload Guide](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/docs/BULK-UPLOAD.md)
+
 ## Trace modes
 
 ### Hybrid
