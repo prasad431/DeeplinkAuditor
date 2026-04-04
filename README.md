@@ -14,7 +14,8 @@ It combines:
 - keeps tracing after `200 OK` and `201 Created` when the browser continues navigating
 - captures browser-side continuation such as history changes, form submits, link clicks, and app-handoff attempts
 - records request headers, response headers, query parameters, cookies, and response payload previews
-- imports deep links from `TXT`, `CSV`, `TSV`, `HTML/email templates`, `JSON`, `XML`, `XLSX`, and best-effort `XLS`
+- imports deep links from `TXT`, `CSV`, `TSV`, `HTML/email templates`, `EML`, `JSON`, `XML`, `XLSX`, and best-effort `XLS`
+- decodes multipart email exports, including quoted-printable and base64 `.eml` bodies, before link extraction
 - lets users review extracted links and run single or multi-select trace batches
 - detects common deep-link patterns, redirect wrappers, app-store/play-store outcomes, and verification files
 - exports traces as `HTML`, `PDF`, `Document`, `PNG Flow`, and `JPEG Flow`

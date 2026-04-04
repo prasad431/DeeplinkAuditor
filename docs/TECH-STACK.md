@@ -35,7 +35,7 @@ There is no frontend framework or build step. The UI is served directly from:
 The file import workflow uses browser-side parsing with:
 - `TextDecoder` for text and best-effort legacy spreadsheet decoding
 - `Blob` and `DecompressionStream` for `XLSX` zip entry inspection
-- regex-based extraction for URLs, request descriptors, and email-template links
+- regex-based extraction for URLs, request descriptors, and email-template links after optional multipart email decoding
 
 Supported intake formats:
 - `TXT`
@@ -43,6 +43,7 @@ Supported intake formats:
 - `TSV`
 - `HTML`
 - `EML`
+  Supports multipart email bodies with quoted-printable and base64 decoding before link extraction.
 - `JSON`
 - `XML`
 - `XLSX`

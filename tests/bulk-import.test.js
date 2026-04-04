@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 
 const {
   classifyImportKind,
+  extractEmailText,
   extractCandidatesFromUploadedFile
 } = require("../bulk-import");
 
@@ -70,7 +71,7 @@ function buildStoredZip(entries) {
 
 test("classifyImportKind recognizes text, html, and spreadsheet inputs", () => {
   assert.equal(classifyImportKind("links.txt", "text/plain"), "text");
-  assert.equal(classifyImportKind("template.eml", "message/rfc822"), "text");
+  assert.equal(classifyImportKind("template.eml", "message/rfc822"), "eml");
   assert.equal(classifyImportKind("newsletter.html", "text/html"), "html");
   assert.equal(
     classifyImportKind(
@@ -80,6 +81,30 @@ test("classifyImportKind recognizes text, html, and spreadsheet inputs", () => {
     "xlsx"
   );
   assert.equal(classifyImportKind("legacy.xls", "application/vnd.ms-excel"), "xls");
+});
+
+test("extractEmailText decodes quoted-printable multipart email bodies", () => {
+  const eml = [
+    'Content-Type: multipart/alternative; boundary="abc123"',
+    "",
+    "--abc123",
+    'Content-Type: text/plain; charset="UTF-8"',
+    "Content-Transfer-Encoding: quoted-printable",
+    "",
+    "Open this link:",
+    "<https://click.example.com/open?target=3Daccount&campaign=3Dspring>",
+    "--abc123",
+    'Content-Type: text/html; charset="UTF-8"',
+    "Content-Transfer-Encoding: quoted-printable",
+    "",
+    '<a href=3D"https://m.example.com/card?channel=3Demail&amp;view=3Dfull">Review</a>',
+    "--abc123--"
+  ].join("\r\n");
+
+  const decoded = extractEmailText(eml);
+
+  assert.match(decoded, /https:\/\/click\.example\.com\/open\?target=account&campaign=spring/);
+  assert.match(decoded, /https:\/\/m\.example\.com\/card\?channel=email&amp;view=full/);
 });
 
 test("extractCandidatesFromUploadedFile keeps request descriptors from text files", async () => {
@@ -122,6 +147,37 @@ test("extractCandidatesFromUploadedFile finds links in html email templates", as
 
   assert.ok(candidates.some((candidate) => candidate.url === "https://click.example.com/open?target=card&campaign=mail"));
   assert.ok(candidates.some((candidate) => candidate.url === "https://m.example.com/card?channel=email"));
+});
+
+test("extractCandidatesFromUploadedFile finds deeplinks in quoted-printable eml files", async () => {
+  const eml = [
+    'Content-Type: multipart/alternative; boundary="abc123"',
+    "",
+    "--abc123",
+    'Content-Type: text/plain; charset="UTF-8"',
+    "Content-Transfer-Encoding: quoted-printable",
+    "",
+    "*View Online*",
+    "<https://click.example.com/open?target=3Daccount&campaign=3Dspring>",
+    "--abc123",
+    'Content-Type: text/html; charset="UTF-8"',
+    "Content-Transfer-Encoding: quoted-printable",
+    "",
+    '<a href=3D"https://mobile.example.com/app/start?flow=3Dinbox&amp;promo=3Dwinter">Start</a>',
+    "--abc123--"
+  ].join("\r\n");
+  const emlBuffer = Buffer.from(eml, "utf8");
+
+  const candidates = await extractCandidatesFromUploadedFile({
+    name: "campaign.eml",
+    type: "message/rfc822",
+    arrayBuffer: emlBuffer.buffer.slice(emlBuffer.byteOffset, emlBuffer.byteOffset + emlBuffer.byteLength)
+  });
+
+  assert.ok(candidates.some((candidate) => candidate.sourceKinds.includes("eml")));
+  assert.ok(candidates.some((candidate) => candidate.url === "https://click.example.com/open?target=account&campaign=spring"));
+  assert.ok(candidates.some((candidate) => candidate.url === "https://mobile.example.com/app/start?flow=inbox&promo=winter"));
+  assert.ok(!candidates.some((candidate) => candidate.url.includes("=3D")));
 });
 
 test("extractCandidatesFromUploadedFile scans xlsx content for deeplink urls", async () => {

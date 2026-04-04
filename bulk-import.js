@@ -26,7 +26,10 @@
     if (["xls"].includes(extension)) {
       return "xls";
     }
-    if (["csv", "tsv", "txt", "eml", "json", "xml"].includes(extension)) {
+    if (["eml"].includes(extension) || normalizedMime.includes("message/rfc822")) {
+      return "eml";
+    }
+    if (["csv", "tsv", "txt", "json", "xml"].includes(extension)) {
       return "text";
     }
     if (["html", "htm"].includes(extension)) {
@@ -72,8 +75,179 @@
     return new TextDecoder("latin1", { fatal: false }).decode(bytes);
   }
 
+  function decodeBytesWithCharset(bytes, charset = "utf-8") {
+    const normalizedCharset = String(charset || "utf-8").trim().toLowerCase();
+    const aliases = {
+      utf8: "utf-8",
+      "us-ascii": "utf-8",
+      ascii: "utf-8",
+      latin1: "latin1",
+      "latin-1": "latin1",
+      "iso-8859-1": "latin1",
+      "windows-1252": "latin1"
+    };
+    const resolvedCharset = aliases[normalizedCharset] || normalizedCharset || "utf-8";
+
+    try {
+      return new TextDecoder(resolvedCharset, { fatal: false }).decode(bytes);
+    } catch (_error) {
+      return decodeUtf8(bytes);
+    }
+  }
+
   function looksLikeZip(bytes) {
     return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+  }
+
+  function parseMimeHeaders(headerText) {
+    const headers = new Map();
+    let currentName = "";
+
+    String(headerText || "")
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .forEach((line) => {
+        if (!line) {
+          return;
+        }
+
+        if (/^\s/.test(line) && currentName) {
+          headers.set(currentName, `${headers.get(currentName)} ${line.trim()}`.trim());
+          return;
+        }
+
+        const match = line.match(/^([^:]+):\s*(.*)$/);
+        if (!match) {
+          return;
+        }
+
+        currentName = match[1].trim().toLowerCase();
+        headers.set(currentName, match[2].trim());
+      });
+
+    return headers;
+  }
+
+  function splitMimeEntity(entityText) {
+    const normalized = String(entityText || "").replace(/\r\n/g, "\n");
+    const separatorIndex = normalized.search(/\n\n/);
+
+    if (separatorIndex < 0) {
+      return {
+        headers: new Map(),
+        body: normalized
+      };
+    }
+
+    return {
+      headers: parseMimeHeaders(normalized.slice(0, separatorIndex)),
+      body: normalized.slice(separatorIndex + 2)
+    };
+  }
+
+  function extractMimeParameter(headerValue, parameterName) {
+    const escapedName = String(parameterName || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = String(headerValue || "").match(new RegExp(`${escapedName}\\s*=\\s*(?:"([^"]+)"|([^;]+))`, "i"));
+    return match ? String(match[1] || match[2] || "").trim() : "";
+  }
+
+  function decodeQuotedPrintableText(text, charset = "utf-8") {
+    const normalized = String(text || "").replace(/=(\r?\n)/g, "");
+    const bytes = [];
+
+    for (let index = 0; index < normalized.length; index += 1) {
+      const current = normalized[index];
+      const hex = normalized.slice(index + 1, index + 3);
+
+      if (current === "=" && /^[0-9a-f]{2}$/i.test(hex)) {
+        bytes.push(Number.parseInt(hex, 16));
+        index += 2;
+        continue;
+      }
+
+      bytes.push(normalized.charCodeAt(index) & 0xff);
+    }
+
+    return decodeBytesWithCharset(Uint8Array.from(bytes), charset);
+  }
+
+  function decodeBase64Text(text, charset = "utf-8") {
+    const normalized = String(text || "").replace(/\s+/g, "");
+    if (!normalized) {
+      return "";
+    }
+
+    if (typeof Buffer !== "undefined") {
+      return decodeBytesWithCharset(Uint8Array.from(Buffer.from(normalized, "base64")), charset);
+    }
+
+    if (typeof atob === "function") {
+      const binary = atob(normalized);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      return decodeBytesWithCharset(bytes, charset);
+    }
+
+    return text;
+  }
+
+  function splitMultipartBody(bodyText, boundary) {
+    const delimiter = `--${boundary}`;
+    return String(bodyText || "")
+      .split(delimiter)
+      .map((part) => part.replace(/^\s+|\s+$/g, ""))
+      .filter((part) => part && part !== "--" && !part.startsWith("--"));
+  }
+
+  function decodeEmailEntity(entityText, decodedParts) {
+    const { headers, body } = splitMimeEntity(entityText);
+    const contentType = headers.get("content-type") || "text/plain";
+    const contentDisposition = headers.get("content-disposition") || "";
+    const transferEncoding = headers.get("content-transfer-encoding") || "";
+    const charset = extractMimeParameter(contentType, "charset") || "utf-8";
+
+    if (/attachment/i.test(contentDisposition)) {
+      return;
+    }
+
+    if (/multipart\//i.test(contentType)) {
+      const boundary = extractMimeParameter(contentType, "boundary");
+      if (!boundary) {
+        return;
+      }
+
+      splitMultipartBody(body, boundary).forEach((part) => {
+        decodeEmailEntity(part, decodedParts);
+      });
+      return;
+    }
+
+    let decodedBody = String(body || "");
+    if (/quoted-printable/i.test(transferEncoding)) {
+      decodedBody = decodeQuotedPrintableText(decodedBody, charset);
+    } else if (/base64/i.test(transferEncoding)) {
+      decodedBody = decodeBase64Text(decodedBody, charset);
+    }
+
+    if (decodedBody.trim()) {
+      decodedParts.push(decodedBody);
+    }
+  }
+
+  function extractEmailText(emailText) {
+    const rawText = String(emailText || "");
+    const decodedParts = [];
+
+    decodeEmailEntity(rawText, decodedParts);
+
+    const preferredParts = decodedParts.length ? decodedParts : [rawText];
+
+    return preferredParts
+      .map((part) => String(part || "").trim())
+      .filter((part, index, parts) => part && parts.indexOf(part) === index)
+      .join("\n");
   }
 
   function extractRequestDescriptors(text, sourceName, sourceKind) {
@@ -299,6 +473,11 @@
         .join("\n");
       descriptorRecords = extractRequestDescriptors(text, sourceName, sourceKind);
       urlRecords = extractUrlsFromText(text, sourceName, sourceKind);
+    } else if (sourceKind === "eml") {
+      const rawText = fileDescriptor?.text || decodeUtf8(bytes);
+      const text = extractEmailText(rawText);
+      descriptorRecords = extractRequestDescriptors(text, sourceName, sourceKind);
+      urlRecords = extractUrlsFromText(text, sourceName, sourceKind);
     } else if (sourceKind === "html") {
       const text = fileDescriptor?.text || decodeUtf8(bytes);
       descriptorRecords = extractRequestDescriptors(text, sourceName, sourceKind);
@@ -326,6 +505,7 @@
     URL_PATTERN,
     classifyImportKind,
     aggregateImportRecords,
+    extractEmailText,
     extractRequestDescriptors,
     extractUrlsFromText,
     extractCandidatesFromUploadedFile,
