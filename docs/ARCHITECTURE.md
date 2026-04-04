@@ -7,7 +7,16 @@ The project has four main layers:
 1. request handling and storage
 2. trace execution
 3. browser observation and export rendering
-4. enterprise UI presentation
+4. enterprise UI presentation and bulk import review
+
+## Runtime stack
+
+- `Node.js` runtime
+- native Node HTTP server
+- native `fetch`-based tracing
+- optional `Puppeteer` / `puppeteer-core` browser automation
+- framework-free frontend with plain `HTML`, `CSS`, and `JavaScript`
+- local JSON file persistence
 
 ## Main modules
 
@@ -70,11 +79,13 @@ Responsibilities:
 ### Enterprise UI
 
 - [index.html](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/index.html)
+- [bulk-import.js](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/bulk-import.js)
 - [app.js](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/app.js)
 - [styles.css](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/styles.css)
 
 Responsibilities:
 - command deck and trace composer
+- file parsing and extracted-link review for bulk upload workflows
 - session rail and results overview
 - detail canvas for summary, timeline, browser, and technical evidence
 - export controls
@@ -82,9 +93,10 @@ Responsibilities:
 
 ## Data flow
 
-1. The UI submits URLs or request descriptors to `/api/trace`.
-2. The server calls the tracer.
-3. The tracer performs fetch-based tracing and optionally browser observation.
-4. The result is normalized and stored.
-5. The UI reloads sessions from `/api/traces`.
-6. Exports are generated on demand through `/api/export`.
+1. The UI accepts manual request descriptors or imported files and builds a reviewed request list.
+2. The UI submits URLs or request descriptors to `/api/trace`.
+3. The server calls the tracer.
+4. The tracer performs fetch-based tracing and optionally browser observation.
+5. The result is normalized and stored.
+6. The UI reloads sessions from `/api/traces`.
+7. Exports are generated on demand through `/api/export`.

@@ -18,6 +18,7 @@ const TRACE_STORE_PATH = path.join(DATA_DIR, "traces.json");
 const STATIC_FILES = {
   "/": "index.html",
   "/index.html": "index.html",
+  "/bulk-import.js": "bulk-import.js",
   "/app.js": "app.js",
   "/styles.css": "styles.css"
 };
@@ -175,7 +176,12 @@ async function handleApiRequest(request, response, pathname) {
       })),
       traceModes: capabilities.traceModes,
       browserObserver: capabilities.browserObserver,
-      exportFormats: getExportCapabilities()
+      exportFormats: getExportCapabilities(),
+      bulkImport: {
+        formats: ["txt", "csv", "tsv", "html", "eml", "json", "xml", "xls", "xlsx"],
+        reviewBeforeTrace: true,
+        multiSelect: true
+      }
     });
   }
 
@@ -211,8 +217,8 @@ async function handleApiRequest(request, response, pathname) {
     if (!urls.length) {
       return sendError(response, 400, "Provide at least one URL to trace.");
     }
-    if (urls.length > 25) {
-      return sendError(response, 400, "Submit at most 25 URLs per trace request.");
+    if (urls.length > 100) {
+      return sendError(response, 400, "Submit at most 100 URLs per trace request.");
     }
 
     const deviceProfile = String(payload.deviceProfile || "ios").toLowerCase();

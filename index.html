@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Deep Link Auditor</title>
-    <link rel="stylesheet" href="./styles.css?v=20260402-ui35e">
+    <link rel="stylesheet" href="./styles.css?v=20260403-bulkimport1">
   </head>
   <body class="theme-enterprise">
     <a class="skip-link" href="#resultsRegion">Skip to trace results</a>
@@ -66,6 +66,31 @@
               <p id="urlInputHelp" class="field-help">
                 One request per line. Plain URLs, POST descriptors, and single-line JSON all work.
               </p>
+              <div class="import-toolbar" aria-label="Bulk deep link import">
+                <input
+                  id="bulkImportInput"
+                  class="input-hidden-file"
+                  type="file"
+                  accept=".txt,.csv,.tsv,.html,.htm,.eml,.json,.xml,.xls,.xlsx"
+                  multiple
+                >
+                <label for="bulkImportInput" class="button button-secondary button-file">
+                  Import files
+                </label>
+                <button id="clearImportedLinksButton" class="button button-secondary" type="button">
+                  Clear imports
+                </button>
+                <span id="importSummary" class="pill">No imported links</span>
+              </div>
+              <p class="field-help">
+                Supports TXT, CSV, TSV, HTML/email templates, JSON, XML, XLSX, and best-effort XLS extraction.
+              </p>
+              <section
+                id="importReviewPanel"
+                class="import-review-panel is-hidden"
+                aria-live="polite"
+                aria-label="Imported link review"
+              ></section>
             </div>
             <article class="composer-controls composer-panel">
               <div class="composer-panel-head">
@@ -225,8 +250,8 @@
                 <li class="step-item">
                   <span class="step-number" aria-hidden="true">1</span>
                   <div>
-                    <strong>Paste the starting URLs</strong>
-                    <p class="panel-copy">Use one line per journey.</p>
+                    <strong>Paste URLs or import files</strong>
+                    <p class="panel-copy">Review extracted links before tracing.</p>
                   </div>
                 </li>
                 <li class="step-item">
@@ -265,6 +290,7 @@
       </article>
     </template>
 
-    <script src="./app.js?v=20260402-ui35e"></script>
+    <script src="./bulk-import.js?v=20260403-bulkimport1"></script>
+    <script src="./app.js?v=20260403-bulkimport1"></script>
   </body>
 </html>

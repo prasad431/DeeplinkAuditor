@@ -9,7 +9,9 @@ const state = {
   backendReady: false,
   isLoading: false,
   traceModes: [],
-  exportFormats: []
+  exportFormats: [],
+  importCandidates: [],
+  importedFiles: []
 };
 
 const els = {
@@ -18,6 +20,10 @@ const els = {
   runTraceButton: document.querySelector("#runTraceButton"),
   runTraceButtonSecondary: document.querySelector("#runTraceButtonSecondary"),
   urlInput: document.querySelector("#urlInput"),
+  bulkImportInput: document.querySelector("#bulkImportInput"),
+  clearImportedLinksButton: document.querySelector("#clearImportedLinksButton"),
+  importSummary: document.querySelector("#importSummary"),
+  importReviewPanel: document.querySelector("#importReviewPanel"),
   deviceProfileSelect: document.querySelector("#deviceProfileSelect"),
   traceModeSelect: document.querySelector("#traceModeSelect"),
   appleAppIdsInput: document.querySelector("#appleAppIdsInput"),
@@ -49,6 +55,7 @@ const DEFAULT_EXPORT_FORMATS = [
   { id: "png", label: "PNG Flow", available: true },
   { id: "jpeg", label: "JPEG Flow", available: true }
 ];
+const IMPORT_SUPPORT = globalThis.DeeplinkBulkImport || null;
 
 function deriveTrace(trace) {
   const events = Array.isArray(trace.events) ? trace.events : [];
@@ -1053,6 +1060,12 @@ function setLoading(isLoading) {
   if (els.runTraceButtonSecondary) {
     els.runTraceButtonSecondary.disabled = isLoading;
   }
+  if (els.bulkImportInput) {
+    els.bulkImportInput.disabled = isLoading;
+  }
+  if (els.clearImportedLinksButton) {
+    els.clearImportedLinksButton.disabled = isLoading || !state.importCandidates.length;
+  }
   els.loadSavedTracesButton.disabled = isLoading;
   els.clearSavedTracesButton.disabled = isLoading;
   els.runTraceButton.textContent = isLoading ? "Tracing..." : "Run Live Trace";
@@ -1063,7 +1076,7 @@ function setLoading(isLoading) {
 
 function setDefaultTraceMessage() {
   setTraceMessage(
-    "Step 1: paste one or more live starting URLs. Step 2: choose the device and trace engine. Step 3: run a live trace.",
+    "Step 1: paste URLs or import files. Step 2: review any extracted links. Step 3: choose the device and run a live trace.",
     "success"
   );
 }
@@ -1096,6 +1109,7 @@ function render() {
   const visibleTraces = filterTraces();
   document.body.classList.toggle("has-traces", state.traces.length > 0);
   document.body.classList.toggle("has-visible-traces", visibleTraces.length > 0);
+  renderImportReview();
   renderMetrics(visibleTraces);
   renderTraceList(visibleTraces);
   renderDetails(visibleTraces);
@@ -2640,6 +2654,235 @@ function parseIdentifierLines(text) {
   )];
 }
 
+function mergeUniqueRequests(...groups) {
+  const seen = new Set();
+  const requests = [];
+
+  groups.flat().forEach((item) => {
+    const value = String(item || "").trim();
+    if (!value || seen.has(value)) {
+      return;
+    }
+    seen.add(value);
+    requests.push(value);
+  });
+
+  return requests;
+}
+
+function getSelectedImportCandidates() {
+  return state.importCandidates.filter((candidate) => candidate.selected);
+}
+
+function getSelectedImportRequests() {
+  return getSelectedImportCandidates().map((candidate) => candidate.request);
+}
+
+function updateImportSummary() {
+  const total = state.importCandidates.length;
+  const selected = getSelectedImportCandidates().length;
+  const fileCount = state.importedFiles.length;
+
+  if (!els.importSummary) {
+    return;
+  }
+
+  if (!total) {
+    els.importSummary.textContent = "No imported links";
+    return;
+  }
+
+  els.importSummary.textContent =
+    `${selected}/${total} selected • ${fileCount} file${fileCount === 1 ? "" : "s"}`;
+}
+
+function clearImportedCandidates(options = {}) {
+  state.importCandidates = [];
+  state.importedFiles = [];
+  if (els.bulkImportInput) {
+    els.bulkImportInput.value = "";
+  }
+  updateImportSummary();
+  renderImportReview();
+  if (!options.silent) {
+    setTraceMessage("Imported links cleared.", "success");
+  }
+}
+
+function renderImportReview() {
+  if (!els.importReviewPanel) {
+    return;
+  }
+
+  const candidates = state.importCandidates;
+  const selectedCount = getSelectedImportCandidates().length;
+
+  updateImportSummary();
+  if (els.clearImportedLinksButton) {
+    els.clearImportedLinksButton.disabled = !candidates.length || state.isLoading;
+  }
+
+  if (!candidates.length) {
+    els.importReviewPanel.classList.add("is-hidden");
+    els.importReviewPanel.innerHTML = "";
+    return;
+  }
+
+  const sourceLabels = state.importedFiles
+    .slice(0, 4)
+    .map((file) => `<span class="pill">${escapeHtml(file.name)}</span>`)
+    .join("");
+
+  els.importReviewPanel.classList.remove("is-hidden");
+  els.importReviewPanel.innerHTML = `
+    <div class="import-review-head">
+      <div>
+        <p class="eyebrow">Bulk review</p>
+        <h3 class="composer-panel-title">Review extracted deep links</h3>
+        <p class="panel-copy">
+          Choose one or many imported links, then add them to the composer or run them directly.
+        </p>
+      </div>
+      <div class="import-review-actions">
+        <button class="button button-secondary" type="button" data-import-action="select-all">Select all</button>
+        <button class="button button-secondary" type="button" data-import-action="clear-selection">Clear selection</button>
+        <button class="button button-secondary" type="button" data-import-action="add-to-input">Add selected to input</button>
+        <button class="button button-primary" type="button" data-import-action="run-selected">Run selected</button>
+      </div>
+    </div>
+    <div class="import-review-summary">
+      <span class="pill">${selectedCount} selected</span>
+      <span class="pill">${candidates.length} extracted links</span>
+      <span class="pill">${state.importedFiles.length} imported file${state.importedFiles.length === 1 ? "" : "s"}</span>
+      ${sourceLabels}
+    </div>
+    <div class="import-review-list" role="list">
+      ${candidates
+        .map(
+          (candidate) => `
+            <article class="import-candidate ${candidate.selected ? "is-selected" : ""}" role="listitem">
+              <input
+                class="import-candidate-checkbox"
+                type="checkbox"
+                data-import-candidate-id="${escapeAttribute(candidate.id)}"
+                ${candidate.selected ? "checked" : ""}
+              >
+              <div class="import-candidate-body">
+                <div class="import-candidate-top">
+                  <div class="import-candidate-url">${renderStandaloneLink(candidate.url, "ui-link-mono ui-link-inline")}</div>
+                  <div class="import-candidate-meta">
+                    <span class="pill">${escapeHtml(String(candidate.occurrences))} hit${candidate.occurrences === 1 ? "" : "s"}</span>
+                    ${candidate.sourceKinds.map((kind) => `<span class="pill">${escapeHtml(kind.toUpperCase())}</span>`).join("")}
+                  </div>
+                </div>
+                <div class="import-candidate-sources">${candidate.sources.map((source) => `<span class="pill">${escapeHtml(source)}</span>`).join("")}</div>
+                ${
+                  candidate.excerpts.length
+                    ? `<div class="summary-copy import-candidate-excerpt">${escapeHtml(candidate.excerpts[0])}</div>`
+                    : ""
+                }
+              </div>
+            </article>
+          `
+        )
+        .join("")}
+    </div>
+  `;
+}
+
+function setImportCandidateSelection(selected) {
+  state.importCandidates = state.importCandidates.map((candidate) => ({
+    ...candidate,
+    selected
+  }));
+  renderImportReview();
+}
+
+function appendSelectedImportsToComposer() {
+  const selectedRequests = getSelectedImportRequests();
+  if (!selectedRequests.length) {
+    setTraceMessage("Select one or more imported links first.", "error");
+    return;
+  }
+
+  const combined = mergeUniqueRequests(parseUrlLines(els.urlInput.value), selectedRequests);
+  els.urlInput.value = combined.join("\n");
+  setTraceMessage(
+    `Added ${selectedRequests.length} imported request${selectedRequests.length === 1 ? "" : "s"} to the trace input.`,
+    "success"
+  );
+}
+
+async function importBulkFiles(fileList) {
+  if (!IMPORT_SUPPORT) {
+    setTraceMessage("Bulk file import is not available in this browser session.", "error");
+    return;
+  }
+
+  const files = [...(fileList || [])];
+  if (!files.length) {
+    return;
+  }
+
+  setLoading(true);
+  setTraceMessage(
+    `Importing ${files.length} file${files.length === 1 ? "" : "s"} and extracting candidate deep links.`,
+    "success"
+  );
+
+  try {
+    const allCandidates = [];
+    const importedFiles = [];
+
+    for (const file of files) {
+      const arrayBuffer = await file.arrayBuffer();
+      const importedCandidates = await IMPORT_SUPPORT.extractCandidatesFromUploadedFile({
+        name: file.name,
+        type: file.type,
+        arrayBuffer
+      });
+
+      importedFiles.push({
+        name: file.name,
+        type: file.type,
+        extractedCount: importedCandidates.length
+      });
+      importedCandidates.forEach((candidate) => {
+        const occurrences = Math.max(1, Number(candidate.occurrences || 1));
+        for (let index = 0; index < occurrences; index += 1) {
+          allCandidates.push({
+            request: candidate.request,
+            url: candidate.url,
+            sourceName: candidate.sources?.[index] || candidate.sources?.[0] || file.name,
+            sourceKind: candidate.sourceKinds?.[index] || candidate.sourceKinds?.[0] || "",
+            excerpt: candidate.excerpts?.[index] || candidate.excerpts?.[0] || ""
+          });
+        }
+      });
+    }
+
+    const mergedCandidates = IMPORT_SUPPORT.aggregateImportRecords(allCandidates).map((candidate) => ({
+      ...candidate,
+      selected: true
+    }));
+
+    state.importCandidates = mergedCandidates;
+    state.importedFiles = importedFiles;
+    renderImportReview();
+
+    setTraceMessage(
+      mergedCandidates.length
+        ? `Imported ${files.length} file${files.length === 1 ? "" : "s"} and found ${mergedCandidates.length} unique candidate link${mergedCandidates.length === 1 ? "" : "s"} to review.`
+        : `Imported ${files.length} file${files.length === 1 ? "" : "s"}, but no deep links were detected.`,
+      mergedCandidates.length ? "success" : "error"
+    );
+  } catch (error) {
+    setTraceMessage(error.message || "File import failed.", "error");
+  } finally {
+    setLoading(false);
+  }
+}
+
 async function apiRequest(path, options = {}) {
   const response = await fetch(path, {
     headers: {
@@ -2852,18 +3095,33 @@ async function loadSavedTraces(showMessage = true) {
   }
 }
 
-async function runLiveTrace() {
-  const urls = parseUrlLines(els.urlInput.value);
+function collectPendingTraceRequests(options = {}) {
+  const manualRequests = options.importsOnly ? [] : parseUrlLines(els.urlInput.value);
+  const importedRequests = getSelectedImportRequests();
+  return options.importsOnly
+    ? importedRequests
+    : mergeUniqueRequests(manualRequests, importedRequests);
+}
+
+async function runLiveTrace(options = {}) {
+  const urls = collectPendingTraceRequests(options);
   if (!urls.length) {
-    setTraceMessage("Paste one or more starting requests first, using one request descriptor per line.", "error");
+    setTraceMessage(
+      options.importsOnly
+        ? "Select one or more imported links first."
+        : "Paste one or more starting requests first, or import files and select links to test.",
+      "error"
+    );
     return;
   }
   const appleAppIds = parseIdentifierLines(els.appleAppIdsInput?.value || "");
   const androidPackages = parseIdentifierLines(els.androidPackagesInput?.value || "");
+  const selectedImportCount = getSelectedImportRequests().length;
+  const manualCount = options.importsOnly ? 0 : parseUrlLines(els.urlInput.value).length;
 
   setLoading(true);
   setTraceMessage(
-    `Tracing ${urls.length} independent request session${urls.length === 1 ? "" : "s"} through the backend with ${els.traceModeSelect.selectedOptions[0].textContent}.`,
+    `Tracing ${urls.length} independent request session${urls.length === 1 ? "" : "s"} through the backend with ${els.traceModeSelect.selectedOptions[0].textContent}.${selectedImportCount ? ` ${selectedImportCount} selected import${selectedImportCount === 1 ? "" : "s"} included.` : manualCount ? ` ${manualCount} manual request${manualCount === 1 ? "" : "s"} included.` : ""}`,
     "success"
   );
 
@@ -2927,6 +3185,77 @@ els.clearSavedTracesButton.addEventListener("click", clearSavedTraces);
   .forEach((button) => {
     button.addEventListener("click", runLiveTrace);
   });
+
+if (els.bulkImportInput) {
+  els.bulkImportInput.addEventListener("change", (event) => {
+    importBulkFiles(event.target.files);
+  });
+}
+
+if (els.clearImportedLinksButton) {
+  els.clearImportedLinksButton.addEventListener("click", () => {
+    clearImportedCandidates();
+  });
+}
+
+if (els.importReviewPanel) {
+  els.importReviewPanel.addEventListener("click", (event) => {
+    if (event.target.closest(TAP_TARGET_LINK_SELECTOR)) {
+      return;
+    }
+
+    const action = event.target.closest("[data-import-action]")?.dataset.importAction;
+    if (!action) {
+      const candidateCard = event.target.closest(".import-candidate");
+      if (!candidateCard) {
+        return;
+      }
+
+      const checkbox = candidateCard.querySelector("[data-import-candidate-id]");
+      if (!checkbox || event.target === checkbox) {
+        return;
+      }
+
+      checkbox.checked = !checkbox.checked;
+      checkbox.dispatchEvent(new Event("change", { bubbles: true }));
+      return;
+    }
+
+    if (action === "select-all") {
+      setImportCandidateSelection(true);
+      return;
+    }
+
+    if (action === "clear-selection") {
+      setImportCandidateSelection(false);
+      return;
+    }
+
+    if (action === "add-to-input") {
+      appendSelectedImportsToComposer();
+      return;
+    }
+
+    if (action === "run-selected") {
+      runLiveTrace({ importsOnly: true });
+    }
+  });
+
+  els.importReviewPanel.addEventListener("change", (event) => {
+    const checkbox = event.target.closest("[data-import-candidate-id]");
+    if (!checkbox) {
+      return;
+    }
+
+    const candidateId = checkbox.dataset.importCandidateId;
+    state.importCandidates = state.importCandidates.map((candidate) =>
+      candidate.id === candidateId
+        ? { ...candidate, selected: checkbox.checked }
+        : candidate
+    );
+    renderImportReview();
+  });
+}
 
 els.searchInput.addEventListener("input", (event) => {
   state.search = event.target.value.trim();
