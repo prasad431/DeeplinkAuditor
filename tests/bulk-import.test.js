@@ -72,6 +72,7 @@ function buildStoredZip(entries) {
 test("classifyImportKind recognizes text, html, and spreadsheet inputs", () => {
   assert.equal(classifyImportKind("links.txt", "text/plain"), "text");
   assert.equal(classifyImportKind("template.eml", "message/rfc822"), "eml");
+  assert.equal(classifyImportKind("template.msg", "application/vnd.ms-outlook"), "msg");
   assert.equal(classifyImportKind("newsletter.html", "text/html"), "html");
   assert.equal(
     classifyImportKind(
@@ -178,6 +179,40 @@ test("extractCandidatesFromUploadedFile finds deeplinks in quoted-printable eml 
   assert.ok(candidates.some((candidate) => candidate.url === "https://click.example.com/open?target=account&campaign=spring"));
   assert.ok(candidates.some((candidate) => candidate.url === "https://mobile.example.com/app/start?flow=inbox&promo=winter"));
   assert.ok(!candidates.some((candidate) => candidate.url.includes("=3D")));
+});
+
+test("extractCandidatesFromUploadedFile finds deeplinks in best-effort msg files", async () => {
+  const visibleUrl = "https://links.example.com/outlook?campaign=msg";
+  const msgBuffer = Buffer.concat([
+    Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
+    Buffer.from(`Open ${visibleUrl}`, "utf16le")
+  ]);
+
+  const candidates = await extractCandidatesFromUploadedFile({
+    name: "campaign.msg",
+    type: "application/vnd.ms-outlook",
+    arrayBuffer: msgBuffer.buffer.slice(msgBuffer.byteOffset, msgBuffer.byteOffset + msgBuffer.byteLength)
+  });
+
+  assert.ok(candidates.some((candidate) => candidate.sourceKinds.includes("msg")));
+  assert.ok(candidates.some((candidate) => candidate.url === visibleUrl));
+});
+
+test("extractCandidatesFromUploadedFile flags encrypted xlsx files clearly", async () => {
+  const encryptedWorkbookBytes = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00, 0x00]);
+
+  await assert.rejects(
+    () =>
+      extractCandidatesFromUploadedFile({
+        name: "protected.xlsx",
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        arrayBuffer: encryptedWorkbookBytes.buffer.slice(
+          encryptedWorkbookBytes.byteOffset,
+          encryptedWorkbookBytes.byteOffset + encryptedWorkbookBytes.byteLength
+        )
+      }),
+    /encrypted or protected Excel workbook/i
+  );
 });
 
 test("extractCandidatesFromUploadedFile scans xlsx content for deeplink urls", async () => {

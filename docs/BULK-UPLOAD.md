@@ -26,6 +26,7 @@ Bulk upload is best for:
 - `TSV`
 - `HTML`
 - `EML`
+- `MSG`
 - `JSON`
 - `XML`
 - `XLSX`
@@ -97,6 +98,19 @@ Example source patterns the importer can decode:
 <a href=3D"https://m.example.com/account?channel=3Demail&amp;view=3Dfull">Review</a>
 ```
 
+### MSG
+
+Best for native Outlook exports when `.eml` is not available.
+
+Supported behavior:
+- best-effort binary text extraction
+- URL scanning across embedded text blocks
+- request review after extraction
+
+Recommended practice:
+- if Outlook can export as `.eml`, prefer `.eml`
+- if links are not found reliably in `.msg`, save the message as `.html` or copy the visible URLs into `.txt`
+
 ### JSON
 
 Best when a system already exports request objects.
@@ -122,6 +136,8 @@ Best when link data is exported from another system as attributes or node text.
 Best for campaign inventories, QA sheets, and analyst workbooks.
 
 The importer scans workbook XML and relationship files for URLs. Direct hyperlink cells and visible URL text are the most reliable sources.
+
+If an `XLSX` file is encrypted or password-protected, the importer will flag it for conversion instead of silently failing. Save it as an unprotected `XLSX`, `CSV`, or `TSV` first.
 
 ### XLS
 
@@ -164,6 +180,7 @@ The importer itself runs in the browser. It does not upload raw source files to 
 
 - password-protected spreadsheets are not supported
 - binary attachments inside `.eml` files are ignored
-- native Outlook `.msg` files are not supported
+- native Outlook `.msg` files are supported on a best-effort basis, but `.eml` is more reliable
 - image-only content cannot be parsed for links
+- encrypted or password-protected spreadsheets must be converted before import
 - heavily obfuscated or encrypted payloads can be extracted as URLs but may still require tracing to understand the real target

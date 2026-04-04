@@ -29,6 +29,9 @@
     if (["eml"].includes(extension) || normalizedMime.includes("message/rfc822")) {
       return "eml";
     }
+    if (["msg"].includes(extension) || normalizedMime.includes("ms-outlook") || normalizedMime.includes("outlook")) {
+      return "msg";
+    }
     if (["csv", "tsv", "txt", "json", "xml"].includes(extension)) {
       return "text";
     }
@@ -75,6 +78,14 @@
     return new TextDecoder("latin1", { fatal: false }).decode(bytes);
   }
 
+  function decodeUtf16Le(bytes) {
+    try {
+      return new TextDecoder("utf-16le", { fatal: false }).decode(bytes);
+    } catch (_error) {
+      return "";
+    }
+  }
+
   function decodeBytesWithCharset(bytes, charset = "utf-8") {
     const normalizedCharset = String(charset || "utf-8").trim().toLowerCase();
     const aliases = {
@@ -97,6 +108,28 @@
 
   function looksLikeZip(bytes) {
     return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+  }
+
+  function looksLikeCompoundBinary(bytes) {
+    return (
+      bytes.length >= 8 &&
+      bytes[0] === 0xd0 &&
+      bytes[1] === 0xcf &&
+      bytes[2] === 0x11 &&
+      bytes[3] === 0xe0 &&
+      bytes[4] === 0xa1 &&
+      bytes[5] === 0xb1 &&
+      bytes[6] === 0x1a &&
+      bytes[7] === 0xe1
+    );
+  }
+
+  function buildBestEffortBinaryText(bytes) {
+    const parts = [decodeUtf8(bytes), decodeLatin1(bytes), decodeUtf16Le(bytes).replace(/\u0000/g, "")];
+    return parts
+      .map((part) => String(part || "").replace(/\u0000/g, " ").trim())
+      .filter((part, index, collection) => part && collection.indexOf(part) === index)
+      .join("\n");
   }
 
   function parseMimeHeaders(headerText) {
@@ -473,9 +506,17 @@
         .join("\n");
       descriptorRecords = extractRequestDescriptors(text, sourceName, sourceKind);
       urlRecords = extractUrlsFromText(text, sourceName, sourceKind);
+    } else if (sourceKind === "xlsx" && looksLikeCompoundBinary(bytes)) {
+      throw new Error(
+        `${sourceName} looks like an encrypted or protected Excel workbook. Save it as an unprotected XLSX, CSV, or TSV file first.`
+      );
     } else if (sourceKind === "eml") {
       const rawText = fileDescriptor?.text || decodeUtf8(bytes);
       const text = extractEmailText(rawText);
+      descriptorRecords = extractRequestDescriptors(text, sourceName, sourceKind);
+      urlRecords = extractUrlsFromText(text, sourceName, sourceKind);
+    } else if (sourceKind === "msg") {
+      const text = fileDescriptor?.text || buildBestEffortBinaryText(bytes);
       descriptorRecords = extractRequestDescriptors(text, sourceName, sourceKind);
       urlRecords = extractUrlsFromText(text, sourceName, sourceKind);
     } else if (sourceKind === "html") {
@@ -483,7 +524,7 @@
       descriptorRecords = extractRequestDescriptors(text, sourceName, sourceKind);
       urlRecords = extractUrlsFromText(text, sourceName, sourceKind);
     } else if (sourceKind === "xls") {
-      const text = fileDescriptor?.text || `${decodeLatin1(bytes)}\n${decodeUtf8(bytes)}`;
+      const text = fileDescriptor?.text || buildBestEffortBinaryText(bytes);
       descriptorRecords = extractRequestDescriptors(text, sourceName, sourceKind);
       urlRecords = extractUrlsFromText(text, sourceName, sourceKind);
     } else {

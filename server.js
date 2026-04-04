@@ -178,7 +178,7 @@ async function handleApiRequest(request, response, pathname) {
       browserObserver: capabilities.browserObserver,
       exportFormats: getExportCapabilities(),
       bulkImport: {
-        formats: ["txt", "csv", "tsv", "html", "eml", "json", "xml", "xls", "xlsx"],
+        formats: ["txt", "csv", "tsv", "html", "eml", "msg", "json", "xml", "xls", "xlsx"],
         reviewBeforeTrace: true,
         multiSelect: true
       }
