@@ -31,6 +31,32 @@ The `/fixtures` page gives you deterministic local starting URLs plus the expect
 
 Use these scenarios first because they do not depend on a third-party service changing behavior.
 
+### Bulk import validation
+
+Use the sample bulk-import files in:
+- [/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/fixtures/import](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/fixtures/import)
+
+Recommended validation set:
+- [sample-links.txt](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/fixtures/import/sample-links.txt)
+- [sample-email.eml](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/fixtures/import/sample-email.eml)
+- [sample-outlook.msg](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/fixtures/import/sample-outlook.msg)
+- [protected-workbook.xlsx](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/fixtures/import/protected-workbook.xlsx)
+
+What to verify:
+- `sample-links.txt`
+  3 extracted requests appear, including one `POST` descriptor.
+- `sample-email.eml`
+  decoded links appear without quoted-printable fragments like `=3D`.
+- `sample-outlook.msg`
+  1 extracted URL appears from best-effort Outlook parsing.
+- `protected-workbook.xlsx`
+  a visible file-level issue tells the user to convert the workbook before import.
+
+This validation confirms:
+- single-file and multi-file import still work
+- `.eml` and `.msg` extraction paths are active
+- encrypted spreadsheet failures are visible and actionable instead of silent
+
 ### 1. POST-started redirect chain
 
 Starting request descriptor:

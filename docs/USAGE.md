@@ -15,8 +15,9 @@ The composer accepts:
 
 - plain URLs
 - one URL per line
-- imported links from `TXT`, `CSV`, `TSV`, `HTML/email templates`, `EML`, `JSON`, `XML`, `XLSX`, and best-effort `XLS`
+- imported links from `TXT`, `CSV`, `TSV`, `HTML/email templates`, `EML`, `MSG`, `JSON`, `XML`, `XLSX`, and best-effort `XLS`
 - `.eml` imports decode multipart email bodies, quoted-printable wrapping, and base64 parts before URL extraction
+- `.msg` imports use best-effort binary extraction and may work best after exporting to `.eml`, `HTML`, or `TXT`
 - POST request descriptors such as:
 
 ```text

@@ -14,8 +14,9 @@ It combines:
 - keeps tracing after `200 OK` and `201 Created` when the browser continues navigating
 - captures browser-side continuation such as history changes, form submits, link clicks, and app-handoff attempts
 - records request headers, response headers, query parameters, cookies, and response payload previews
-- imports deep links from `TXT`, `CSV`, `TSV`, `HTML/email templates`, `EML`, `JSON`, `XML`, `XLSX`, and best-effort `XLS`
+- imports deep links from `TXT`, `CSV`, `TSV`, `HTML/email templates`, `EML`, `MSG`, `JSON`, `XML`, `XLSX`, and best-effort `XLS`
 - decodes multipart email exports, including quoted-printable and base64 `.eml` bodies, before link extraction
+- supports best-effort native Outlook `.msg` extraction and flags encrypted spreadsheets for conversion instead of failing silently
 - lets users review extracted links and run single or multi-select trace batches
 - detects common deep-link patterns, redirect wrappers, app-store/play-store outcomes, and verification files
 - exports traces as `HTML`, `PDF`, `Document`, `PNG Flow`, and `JPEG Flow`
@@ -61,3 +62,5 @@ npm test
 ## Important limitation
 
 The tracer can prove web-observable navigation and browser-side continuation, but it still cannot prove that a native mobile app actually opened on a physical device. For confirmed device-level app opens, you still need mobile instrumentation or device automation.
+
+Highly proprietary or heavily obfuscated redirect logic can still be observed only on a best-effort basis. Service-worker-driven, worker-only, or deeply obfuscated client-side flows may produce strong evidence and signals without always yielding a complete deterministic hop reconstruction.

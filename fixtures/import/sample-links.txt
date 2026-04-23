@@ -1,0 +1,3 @@
+https://click.example.com/open?target=account&campaign=spring
+POST https://links.example.com/start || channel=email&campaign=spring
+https://mobile.example.com/app/start?flow=income-update

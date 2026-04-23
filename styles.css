@@ -7247,6 +7247,42 @@ body.theme-enterprise::before {
   margin-top: 0.9rem;
 }
 
+.theme-enterprise .pill-warn {
+  color: #8b4e08;
+  background: #fff3d6;
+  border-color: rgba(214, 164, 68, 0.48);
+}
+
+.theme-enterprise .import-file-status-list {
+  display: grid;
+  gap: 0.7rem;
+  margin-top: 0.9rem;
+}
+
+.theme-enterprise .import-file-status {
+  padding: 0.8rem 0.9rem;
+  border-radius: 16px;
+  border: 1px solid rgba(201, 210, 223, 0.88);
+  background: rgba(255, 255, 255, 0.86);
+}
+
+.theme-enterprise .import-file-status.has-error {
+  border-color: rgba(214, 164, 68, 0.48);
+  background: linear-gradient(180deg, #fffaf0 0%, #fff4df 100%);
+}
+
+.theme-enterprise .import-file-status-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.theme-enterprise .import-file-status-copy,
+.theme-enterprise .import-review-empty {
+  margin-top: 0.55rem;
+}
+
 .theme-enterprise .import-review-list {
   display: grid;
   gap: 0.8rem;

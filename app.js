@@ -2682,18 +2682,27 @@ function updateImportSummary() {
   const total = state.importCandidates.length;
   const selected = getSelectedImportCandidates().length;
   const fileCount = state.importedFiles.length;
+  const issueCount = state.importedFiles.filter((file) => file.error).length;
 
   if (!els.importSummary) {
     return;
   }
 
-  if (!total) {
+  if (!total && !issueCount) {
     els.importSummary.textContent = "No imported links";
     return;
   }
 
-  els.importSummary.textContent =
-    `${selected}/${total} selected • ${fileCount} file${fileCount === 1 ? "" : "s"}`;
+  const summary = [];
+  if (total) {
+    summary.push(`${selected}/${total} selected`);
+  }
+  summary.push(`${fileCount} file${fileCount === 1 ? "" : "s"}`);
+  if (issueCount) {
+    summary.push(`${issueCount} issue${issueCount === 1 ? "" : "s"}`);
+  }
+
+  els.importSummary.textContent = summary.join(" • ");
 }
 
 function clearImportedCandidates(options = {}) {
@@ -2716,13 +2725,14 @@ function renderImportReview() {
 
   const candidates = state.importCandidates;
   const selectedCount = getSelectedImportCandidates().length;
+  const filesWithIssues = state.importedFiles.filter((file) => file.error);
 
   updateImportSummary();
   if (els.clearImportedLinksButton) {
-    els.clearImportedLinksButton.disabled = !candidates.length || state.isLoading;
+    els.clearImportedLinksButton.disabled = (!candidates.length && !state.importedFiles.length) || state.isLoading;
   }
 
-  if (!candidates.length) {
+  if (!candidates.length && !filesWithIssues.length) {
     els.importReviewPanel.classList.add("is-hidden");
     els.importReviewPanel.innerHTML = "";
     return;
@@ -2754,8 +2764,44 @@ function renderImportReview() {
       <span class="pill">${selectedCount} selected</span>
       <span class="pill">${candidates.length} extracted links</span>
       <span class="pill">${state.importedFiles.length} imported file${state.importedFiles.length === 1 ? "" : "s"}</span>
+      ${filesWithIssues.length ? `<span class="pill pill-warn">${filesWithIssues.length} issue${filesWithIssues.length === 1 ? "" : "s"}</span>` : ""}
       ${sourceLabels}
     </div>
+    ${
+      state.importedFiles.length
+        ? `
+          <div class="import-file-status-list">
+            ${state.importedFiles
+              .map(
+                (file) => `
+                  <article class="import-file-status ${file.error ? "has-error" : ""}">
+                    <div class="import-file-status-top">
+                      <span class="pill">${escapeHtml(file.name)}</span>
+                      <span class="pill">${escapeHtml((file.kind || file.type || "file").toUpperCase())}</span>
+                      ${
+                        file.error
+                          ? `<span class="pill pill-warn">Needs conversion</span>`
+                          : `<span class="pill">${escapeHtml(String(file.extractedCount || 0))} link${Number(file.extractedCount || 0) === 1 ? "" : "s"}</span>`
+                      }
+                    </div>
+                    ${
+                      file.error
+                        ? `<p class="summary-copy import-file-status-copy">${escapeHtml(file.error)}</p>`
+                        : ""
+                    }
+                  </article>
+                `
+              )
+              .join("")}
+          </div>
+        `
+        : ""
+    }
+    ${
+      !candidates.length
+        ? `<p class="summary-copy import-review-empty">No traceable links were extracted from the imported files.</p>`
+        : ""
+    }
     <div class="import-review-list" role="list">
       ${candidates
         .map(
@@ -2835,30 +2881,42 @@ async function importBulkFiles(fileList) {
     const importedFiles = [];
 
     for (const file of files) {
-      const arrayBuffer = await file.arrayBuffer();
-      const importedCandidates = await IMPORT_SUPPORT.extractCandidatesFromUploadedFile({
-        name: file.name,
-        type: file.type,
-        arrayBuffer
-      });
+      try {
+        const arrayBuffer = await file.arrayBuffer();
+        const importedCandidates = await IMPORT_SUPPORT.extractCandidatesFromUploadedFile({
+          name: file.name,
+          type: file.type,
+          arrayBuffer
+        });
 
-      importedFiles.push({
-        name: file.name,
-        type: file.type,
-        extractedCount: importedCandidates.length
-      });
-      importedCandidates.forEach((candidate) => {
-        const occurrences = Math.max(1, Number(candidate.occurrences || 1));
-        for (let index = 0; index < occurrences; index += 1) {
-          allCandidates.push({
-            request: candidate.request,
-            url: candidate.url,
-            sourceName: candidate.sources?.[index] || candidate.sources?.[0] || file.name,
-            sourceKind: candidate.sourceKinds?.[index] || candidate.sourceKinds?.[0] || "",
-            excerpt: candidate.excerpts?.[index] || candidate.excerpts?.[0] || ""
-          });
-        }
-      });
+        importedFiles.push({
+          name: file.name,
+          type: file.type,
+          kind: IMPORT_SUPPORT.classifyImportKind?.(file.name, file.type || "") || "",
+          extractedCount: importedCandidates.length
+        });
+        importedCandidates.forEach((candidate) => {
+          const occurrences = Math.max(1, Number(candidate.occurrences || 1));
+          for (let index = 0; index < occurrences; index += 1) {
+            allCandidates.push({
+              request: candidate.request,
+              url: candidate.url,
+              sourceName: candidate.sources?.[index] || candidate.sources?.[0] || file.name,
+              sourceKind: candidate.sourceKinds?.[index] || candidate.sourceKinds?.[0] || "",
+              excerpt: candidate.excerpts?.[index] || candidate.excerpts?.[0] || ""
+            });
+          }
+        });
+      } catch (error) {
+        const message = error?.message || "File import failed.";
+        importedFiles.push({
+          name: file.name,
+          type: file.type,
+          kind: IMPORT_SUPPORT.classifyImportKind?.(file.name, file.type || "") || "",
+          extractedCount: 0,
+          error: message
+        });
+      }
     }
 
     const mergedCandidates = IMPORT_SUPPORT.aggregateImportRecords(allCandidates).map((candidate) => ({
@@ -2870,12 +2928,25 @@ async function importBulkFiles(fileList) {
     state.importedFiles = importedFiles;
     renderImportReview();
 
-    setTraceMessage(
-      mergedCandidates.length
-        ? `Imported ${files.length} file${files.length === 1 ? "" : "s"} and found ${mergedCandidates.length} unique candidate link${mergedCandidates.length === 1 ? "" : "s"} to review.`
-        : `Imported ${files.length} file${files.length === 1 ? "" : "s"}, but no deep links were detected.`,
-      mergedCandidates.length ? "success" : "error"
-    );
+    const importedSuccessCount = importedFiles.filter((file) => !file.error).length;
+    const importedIssueCount = importedFiles.filter((file) => file.error).length;
+
+    if (mergedCandidates.length) {
+      setTraceMessage(
+        `Imported ${files.length} file${files.length === 1 ? "" : "s"}, found ${mergedCandidates.length} unique candidate link${mergedCandidates.length === 1 ? "" : "s"}${importedIssueCount ? `, and flagged ${importedIssueCount} file${importedIssueCount === 1 ? "" : "s"} for review` : ""}.`,
+        importedIssueCount ? "error" : "success"
+      );
+    } else if (importedSuccessCount && !importedIssueCount) {
+      setTraceMessage(
+        `Imported ${files.length} file${files.length === 1 ? "" : "s"}, but no deep links were detected.`,
+        "error"
+      );
+    } else if (importedIssueCount) {
+      setTraceMessage(
+        `Imported ${files.length} file${files.length === 1 ? "" : "s"}, but ${importedIssueCount} file${importedIssueCount === 1 ? "" : "s"} need conversion before links can be reviewed.`,
+        "error"
+      );
+    }
   } catch (error) {
     setTraceMessage(error.message || "File import failed.", "error");
   } finally {

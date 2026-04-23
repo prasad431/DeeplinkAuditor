@@ -86,6 +86,7 @@ Supported import sources:
 - `TSV`
 - `HTML` or email-template markup
 - `EML`
+- `MSG`
 - `JSON`
 - `XML`
 - `XLSX`

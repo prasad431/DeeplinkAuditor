@@ -26,6 +26,7 @@ Bulk upload is best for:
 - `TSV`
 - `HTML`
 - `EML`
+- `MSG`
 - `JSON`
 - `XML`
 - `XLSX`
@@ -97,6 +98,19 @@ Example source patterns the importer can decode:
 <a href=3D"https://m.example.com/account?channel=3Demail&amp;view=3Dfull">Review</a>
 ```
 
+### MSG
+
+Best for native Outlook exports when `.eml` is not available.
+
+Supported behavior:
+- best-effort binary text extraction
+- URL scanning across embedded text blocks
+- request review after extraction
+
+Recommended practice:
+- if Outlook can export as `.eml`, prefer `.eml`
+- if links are not found reliably in `.msg`, save the message as `.html` or copy the visible URLs into `.txt`
+
 ### JSON
 
 Best when a system already exports request objects.
@@ -122,6 +136,8 @@ Best when link data is exported from another system as attributes or node text.
 Best for campaign inventories, QA sheets, and analyst workbooks.
 
 The importer scans workbook XML and relationship files for URLs. Direct hyperlink cells and visible URL text are the most reliable sources.
+
+If an `XLSX` file is encrypted or password-protected, the importer will flag it for conversion instead of silently failing. Save it as an unprotected `XLSX`, `CSV`, or `TSV` first.
 
 ### XLS
 
@@ -152,6 +168,38 @@ Only reviewed and selected requests are sent to `/api/trace`.
 
 The importer itself runs in the browser. It does not upload raw source files to the backend just to parse them.
 
+## Local validation files
+
+You can test the bulk-upload flow with the sample files in:
+- [/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/fixtures/import](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/fixtures/import)
+
+Included samples:
+- [sample-links.txt](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/fixtures/import/sample-links.txt)
+- [sample-email.eml](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/fixtures/import/sample-email.eml)
+- [sample-outlook.msg](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/fixtures/import/sample-outlook.msg)
+- [protected-workbook.xlsx](/Users/vssprasadm/Documents/ResearchProjects/DeeplinkAuditor/fixtures/import/protected-workbook.xlsx)
+
+Expected results:
+- `sample-links.txt`
+  Shows 3 extracted requests, including one `POST` descriptor.
+- `sample-email.eml`
+  Shows clean decoded URLs without quoted-printable fragments like `=3D`.
+- `sample-outlook.msg`
+  Shows 1 extracted URL:
+  `https://links.example.com/outlook?campaign=msg`
+- `protected-workbook.xlsx`
+  Does not silently fail. The review panel should show a file-level issue telling you to save it as an unprotected `XLSX`, `CSV`, or `TSV` first.
+
+Recommended UI test flow:
+
+1. Start the app.
+2. Open the main UI.
+3. Click `Import files`.
+4. Select one or many files from `/fixtures/import`.
+5. Confirm the review panel appears.
+6. Confirm the extracted candidates and file-level issues match the expected results above.
+7. Use `Run selected` or `Add selected to input` to continue testing.
+
 ## Best practices
 
 - Keep one intended request per row or line where possible.
@@ -164,6 +212,7 @@ The importer itself runs in the browser. It does not upload raw source files to 
 
 - password-protected spreadsheets are not supported
 - binary attachments inside `.eml` files are ignored
-- native Outlook `.msg` files are not supported
+- native Outlook `.msg` files are supported on a best-effort basis, but `.eml` is more reliable
 - image-only content cannot be parsed for links
+- encrypted or password-protected spreadsheets must be converted before import
 - heavily obfuscated or encrypted payloads can be extracted as URLs but may still require tracing to understand the real target

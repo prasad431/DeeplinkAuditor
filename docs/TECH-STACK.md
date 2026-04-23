@@ -44,6 +44,8 @@ Supported intake formats:
 - `HTML`
 - `EML`
   Supports multipart email bodies with quoted-printable and base64 decoding before link extraction.
+- `MSG`
+  Uses best-effort binary text extraction for native Outlook message files.
 - `JSON`
 - `XML`
 - `XLSX`

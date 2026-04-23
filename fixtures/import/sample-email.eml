@@ -1,0 +1,23 @@
+Delivered-To: analyst@example.com
+MIME-Version: 1.0
+Subject: Sample Deep Link Email
+Content-Type: multipart/alternative; boundary="demo-boundary"
+
+--demo-boundary
+Content-Type: text/plain; charset="UTF-8"
+Content-Transfer-Encoding: quoted-printable
+
+View online:
+<https://click.example.com/open?target=3Daccount&campaign=3Dspring>
+
+--demo-boundary
+Content-Type: text/html; charset="UTF-8"
+Content-Transfer-Encoding: quoted-printable
+
+<html>
+  <body>
+    <a href=3D"https://mobile.example.com/app/start?flow=3Dincome-update&amp;channel=3Demail">Open app</a>
+  </body>
+</html>
+
+--demo-boundary--
